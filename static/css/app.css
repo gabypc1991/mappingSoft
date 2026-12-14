@@ -163,6 +163,25 @@ body {
   white-space: nowrap;
 }
 
+.score-editor-modal {
+  height: 74vh;
+  min-height: 560px;
+}
+
+.score-editor-body {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.score-canvas {
+  width: 100%;
+  height: calc(74vh - 220px);
+  min-height: 360px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: #ffffff;
+  border-radius: 6px;
+}
+
 @media (max-width: 992px) {
   .stage-wrap {
     height: calc(100vh - 128px);

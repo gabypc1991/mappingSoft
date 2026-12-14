@@ -5,6 +5,7 @@ import numpy as np
 NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 NOTE_NAMES_DO = ("DO", "DO#", "RE", "RE#", "MI", "FA", "FA#", "SOL", "SOL#", "LA", "LA#", "SI")
 BLACK_NOTES = {1, 3, 6, 8, 10}
+ANTICIPATION_LINE_RATIO = 0.82
 
 
 def hex_to_bgr(value):
@@ -30,6 +31,20 @@ def hand_for_pitch(settings, pitch):
 def hand_state_color(settings, hand, state):
     side = "left" if hand == "left" else "right"
     return hex_to_bgr(getattr(settings, f"{side}_{state}_color"))
+
+
+def anticipation_window_seconds(settings):
+    return max(0.25, settings.anticipation_seconds / settings.anticipation_scale)
+
+
+def keyboard_upcoming_seconds(settings):
+    try:
+        zone_eighths = int(getattr(settings, "keyboard_entry_zone_eighths", 4))
+    except (TypeError, ValueError):
+        zone_eighths = 4
+    zone_eighths = max(1, min(7, zone_eighths))
+    trigger_ratio = zone_eighths / 8.0
+    return anticipation_window_seconds(settings) * (1.0 - trigger_ratio)
 
 
 def render_keyboard(width, height, notes, now, settings, selected_tracks=None, show_keys=True):
@@ -67,6 +82,7 @@ def render_keyboard(width, height, notes, now, settings, selected_tracks=None, s
 
     active = set()
     upcoming = set()
+    upcoming_seconds = keyboard_upcoming_seconds(settings)
     for note in notes:
         if selected_tracks is not None and note.track not in selected_tracks:
             continue
@@ -74,7 +90,7 @@ def render_keyboard(width, height, notes, now, settings, selected_tracks=None, s
             continue
         if note.start <= now < note.end:
             active.add(note.pitch)
-        elif now < note.start <= now + settings.anticipation_seconds:
+        elif now < note.start <= now + upcoming_seconds:
             upcoming.add(note.pitch)
 
     border = (85, 85, 85)

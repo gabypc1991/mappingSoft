@@ -22,6 +22,12 @@ let pianoSeekPending = null;
 let pianoSeekInFlight = false;
 let pianoSeekTimer = null;
 let pianoCommandError = "";
+let scoreLibraryModal = null;
+let scoreEditorModal = null;
+let scoreCatalog = null;
+let scoreSelectedId = null;
+let scoreEditing = null;
+let scoreGeometry = [];
 
 const LONG_PRESS_MS = 520;
 const LONG_PRESS_MOVE_THRESHOLD = 12;
@@ -909,7 +915,10 @@ function pianoTime(seconds) {
 function syncPianoControls(data) {
   if (!data) return;
   pianoState = data;
-  document.getElementById("pianoCommands").hidden = !data.loaded;
+  document.getElementById("pianoCommands").hidden = false;
+  const sourceTag = document.getElementById("pianoSource");
+  const sourceName = data.source_name ? data.source_name : "Sin fuente";
+  sourceTag.textContent = (data.source_mode === "score" ? "Partitura: " : "MIDI: ") + sourceName;
   const slider = document.getElementById("pianoPosition");
   slider.max = Math.max(data.duration, 0.01);
   if (!pianoSeeking && !pianoSeekInFlight && pianoSeekPending === null) {
@@ -990,3 +999,427 @@ setInterval(async () => {
     pianoPolling = false;
   }
 }, 200);
+
+function scorePageCount(score) {
+  const events = (score && score.events) || [];
+  let pages = 1;
+  for (const event of events) {
+    pages = Math.max(pages, Number(event.page || 0) + 1);
+  }
+  return pages;
+}
+
+function scoreTypeMap() {
+  const result = {};
+  const list = (scoreCatalog && scoreCatalog.note_types) || [];
+  list.forEach((item) => { result[item.key] = item; });
+  return result;
+}
+
+async function loadScoreCatalog() {
+  const response = await fetch("/api/scores");
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "No se pudo cargar partituras.");
+  scoreCatalog = data;
+  return data;
+}
+
+function renderScoreList() {
+  const list = document.getElementById("scoreList");
+  list.innerHTML = "";
+  const scores = (scoreCatalog && scoreCatalog.scores) || [];
+  scores.forEach((score) => {
+    const option = new Option(
+      score.name + " | " + score.tempo + " BPM | " + score.time_signature[0] + "/" + score.time_signature[1]
+      + " | " + scorePageCount(score) + " hoja(s)",
+      score.id
+    );
+    if (score.id === scoreCatalog.active_score_id) {
+      option.text += " (activa)";
+    }
+    list.add(option);
+  });
+  if (scores.length > 0) {
+    scoreSelectedId = scoreSelectedId && scores.some((score) => score.id === scoreSelectedId)
+      ? scoreSelectedId
+      : scores[0].id;
+    list.value = scoreSelectedId;
+  } else {
+    scoreSelectedId = null;
+  }
+}
+
+async function openScoreLibrary() {
+  try {
+    await loadScoreCatalog();
+    if (!scoreLibraryModal) {
+      scoreLibraryModal = new bootstrap.Modal(document.getElementById("scoreLibraryModal"));
+      document.getElementById("scoreList").addEventListener("change", (event) => {
+        scoreSelectedId = event.target.value || null;
+      });
+    }
+    renderScoreList();
+    scoreLibraryModal.show();
+  } catch (error) {
+    alert(error.message);
+  }
+}
+
+async function createScore() {
+  const name = prompt("Nombre de la partitura", "Partitura");
+  if (name === null) return;
+  const response = await fetch("/api/scores", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name })
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    alert(data.error || "No se pudo crear la partitura.");
+    return;
+  }
+  scoreSelectedId = data.id;
+  await loadScoreCatalog();
+  renderScoreList();
+}
+
+async function useSelectedScore() {
+  const selected = document.getElementById("scoreList").value;
+  if (!selected) return;
+  const response = await fetch("/api/scores/use", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: selected })
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    alert(data.error || "No se pudo activar la partitura.");
+    return;
+  }
+  syncPianoControls(data);
+  await loadScoreCatalog();
+  renderScoreList();
+}
+
+async function deleteSelectedScore() {
+  const selected = document.getElementById("scoreList").value;
+  if (!selected) return;
+  if (!confirm("¿Eliminar la partitura seleccionada?")) return;
+  const response = await fetch("/api/scores/" + encodeURIComponent(selected), { method: "DELETE" });
+  const data = await response.json();
+  if (!response.ok) {
+    alert(data.error || "No se pudo eliminar.");
+    return;
+  }
+  await loadScoreCatalog();
+  renderScoreList();
+  await loadState();
+}
+
+async function editSelectedScore() {
+  const selected = document.getElementById("scoreList").value;
+  if (!selected) return;
+  const response = await fetch("/api/scores/" + encodeURIComponent(selected));
+  const data = await response.json();
+  if (!response.ok) {
+    alert(data.error || "No se pudo cargar la partitura.");
+    return;
+  }
+  scoreEditing = data;
+  fillScoreEditor();
+  if (!scoreEditorModal) {
+    scoreEditorModal = new bootstrap.Modal(document.getElementById("scoreEditorModal"));
+  }
+  scoreEditorModal.show();
+}
+
+function fillScoreEditor() {
+  document.getElementById("scoreName").value = scoreEditing.name || "Partitura";
+  document.getElementById("scoreTempo").value = scoreEditing.tempo || 120;
+  document.getElementById("scoreNumerator").value = (scoreEditing.time_signature && scoreEditing.time_signature[0]) || 4;
+  document.getElementById("scoreDenominator").value = (scoreEditing.time_signature && scoreEditing.time_signature[1]) || 4;
+  const pageInput = document.getElementById("scorePage");
+  pageInput.min = 1;
+  pageInput.max = scorePageCount(scoreEditing);
+  if (Number(pageInput.value) < 1 || Number(pageInput.value) > Number(pageInput.max)) {
+    pageInput.value = 1;
+  }
+  const noteType = document.getElementById("scoreNoteType");
+  noteType.innerHTML = "";
+  const types = (scoreCatalog && scoreCatalog.note_types) || [];
+  types.forEach((item) => noteType.add(new Option(item.label, item.key)));
+  if (!noteType.value && types.length > 0) noteType.value = types[2].key;
+  drawScoreCanvas();
+}
+
+function applyScoreHeader() {
+  if (!scoreEditing) return;
+  scoreEditing.name = document.getElementById("scoreName").value.trim() || "Partitura";
+  scoreEditing.tempo = Number(document.getElementById("scoreTempo").value) || 120;
+  scoreEditing.time_signature = [
+    Number(document.getElementById("scoreNumerator").value) || 4,
+    Number(document.getElementById("scoreDenominator").value) || 4
+  ];
+  drawScoreCanvas();
+}
+
+function scoreNaturalPitch(basePitch, steps) {
+  const naturals = [];
+  for (let pitch = 0; pitch < 128; pitch += 1) {
+    if ([0, 2, 4, 5, 7, 9, 11].includes(pitch % 12)) naturals.push(pitch);
+  }
+  const base = Math.max(0, naturals.indexOf(basePitch));
+  return naturals[Math.max(0, Math.min(naturals.length - 1, base + steps))];
+}
+
+function scoreStepsFromPitch(basePitch, pitch) {
+  const naturals = [];
+  for (let value = 0; value < 128; value += 1) {
+    if ([0, 2, 4, 5, 7, 9, 11].includes(value % 12)) naturals.push(value);
+  }
+  const base = Math.max(0, naturals.indexOf(basePitch));
+  let closest = naturals[0];
+  for (const value of naturals) {
+    if (Math.abs(value - pitch) < Math.abs(closest - pitch)) closest = value;
+  }
+  return naturals.indexOf(closest) - base;
+}
+
+function drawScoreCanvas() {
+  if (!scoreEditing) return;
+  const canvasScore = document.getElementById("scoreCanvas");
+  const context = canvasScore.getContext("2d");
+  const width = canvasScore.clientWidth || 900;
+  const height = canvasScore.clientHeight || 520;
+  canvasScore.width = width;
+  canvasScore.height = height;
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, width, height);
+  context.fillStyle = "#333333";
+  context.font = "bold 12px Segoe UI";
+  const ts = scoreEditing.time_signature || [4, 4];
+  context.fillText(
+    (scoreEditing.name || "Partitura") + " - " + (scoreEditing.tempo || 120) + " BPM - " + ts[0] + "/" + ts[1],
+    width / 2 - 200,
+    18
+  );
+  const systems = (scoreCatalog && scoreCatalog.defaults && scoreCatalog.defaults.systems_per_page) || 6;
+  const measuresPerSystem = (scoreCatalog && scoreCatalog.defaults && scoreCatalog.defaults.measures_per_system) || 4;
+  const usableTop = 34;
+  const usableBottom = height - 12;
+  const block = (usableBottom - usableTop) / systems;
+  const numerator = Math.max(1, Number(ts[0]) || 4);
+  const denominator = [1, 2, 4, 8, 16, 32, 64].includes(Number(ts[1])) ? Number(ts[1]) : 4;
+  const beatsPerMeasure = numerator * (4 / denominator);
+  const beatsInSystem = beatsPerMeasure * measuresPerSystem;
+  scoreGeometry = [];
+
+  for (let systemIndex = 0; systemIndex < systems; systemIndex += 1) {
+    const y0 = usableTop + systemIndex * block;
+    const y1 = y0 + block - 4;
+    const spacing = Math.max(8, Math.min(12, (y1 - y0) / 16));
+    const xLeft = 80;
+    const xRight = width - 26;
+    const trebleTop = y0 + spacing;
+    const trebleBottom = trebleTop + 4 * spacing;
+    const bassTop = trebleBottom + 3 * spacing;
+    const bassBottom = bassTop + 4 * spacing;
+    const divider = (trebleBottom + bassTop) / 2;
+    context.strokeStyle = "#505050";
+    for (let line = 0; line < 5; line += 1) {
+      let y = trebleTop + line * spacing;
+      context.beginPath(); context.moveTo(xLeft, y); context.lineTo(xRight, y); context.stroke();
+      y = bassTop + line * spacing;
+      context.beginPath(); context.moveTo(xLeft, y); context.lineTo(xRight, y); context.stroke();
+    }
+    const totalBeats = Math.max(1, Math.round(beatsInSystem));
+    for (let beat = 0; beat <= totalBeats; beat += 1) {
+      const ratio = beat / totalBeats;
+      const x = xLeft + ratio * (xRight - xLeft);
+      context.strokeStyle = beat % Math.max(1, Math.round(beatsPerMeasure)) === 0 ? "#7a7a7a" : "#cfcfcf";
+      if (context.strokeStyle === "#cfcfcf") context.setLineDash([2, 3]); else context.setLineDash([]);
+      context.beginPath();
+      context.moveTo(x, trebleTop);
+      context.lineTo(x, bassBottom);
+      context.stroke();
+    }
+    context.setLineDash([]);
+    scoreGeometry.push({
+      top: y0, bottom: y1, xLeft, xRight, spacing, trebleBottom, bassBottom, divider, beatsInSystem
+    });
+  }
+
+  const page = Math.max(0, Number(document.getElementById("scorePage").value || 1) - 1);
+  const typeMap = scoreTypeMap();
+  (scoreEditing.events || []).forEach((event) => {
+    if (Number(event.page || 0) !== page) return;
+    const systemIndex = Math.floor(Number(event.start_beat || 0) / beatsInSystem);
+    if (systemIndex < 0 || systemIndex >= scoreGeometry.length) return;
+    const geometry = scoreGeometry[systemIndex];
+    const beat = Number(event.start_beat || 0) - systemIndex * beatsInSystem;
+    const ratio = beat / Math.max(0.001, beatsInSystem);
+    const x = geometry.xLeft + ratio * (geometry.xRight - geometry.xLeft);
+    const noteType = typeMap[event.note_type] || { is_rest: false };
+    if (noteType.is_rest) {
+      context.fillStyle = "#6d2fb8";
+      context.font = "bold 11px Segoe UI";
+      context.fillText("R", x - 3, geometry.divider + 3);
+      return;
+    }
+    let y = geometry.trebleBottom;
+    if (event.staff === "bass") {
+      y = geometry.bassBottom - scoreStepsFromPitch(43, Number(event.pitch || 50)) * (geometry.spacing / 2);
+    } else {
+      y = geometry.trebleBottom - scoreStepsFromPitch(64, Number(event.pitch || 64)) * (geometry.spacing / 2);
+    }
+    context.fillStyle = "#111111";
+    context.beginPath();
+    context.ellipse(x, y, 5, 4, 0, 0, Math.PI * 2);
+    context.fill();
+  });
+}
+
+function scoreGeometryFromPoint(x, y) {
+  for (const geometry of scoreGeometry) {
+    if (y >= geometry.top && y <= geometry.bottom) return geometry;
+  }
+  return null;
+}
+
+function addScoreEventFromCanvas(clientX, clientY) {
+  if (!scoreEditing) return;
+  const canvasScore = document.getElementById("scoreCanvas");
+  const rect = canvasScore.getBoundingClientRect();
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
+  const geometry = scoreGeometryFromPoint(x, y);
+  if (!geometry) return;
+  const noteType = document.getElementById("scoreNoteType").value || "quarter";
+  const types = scoreTypeMap();
+  const info = types[noteType] || { beats: 1, is_rest: false };
+  const ratio = Math.max(0, Math.min(1, (x - geometry.xLeft) / Math.max(1, geometry.xRight - geometry.xLeft)));
+  const rawBeat = ratio * geometry.beatsInSystem;
+  const snap = Number(info.beats) || 1;
+  const snapped = Math.round(rawBeat / snap) * snap;
+  const systemIndex = scoreGeometry.indexOf(geometry);
+  const startBeat = systemIndex * geometry.beatsInSystem + snapped;
+  let staff = "treble";
+  let pitch = 64;
+  if (!info.is_rest) {
+    if (y > geometry.divider) {
+      staff = "bass";
+      const steps = Math.round((geometry.bassBottom - y) / (geometry.spacing / 2));
+      pitch = scoreNaturalPitch(43, steps);
+    } else {
+      const steps = Math.round((geometry.trebleBottom - y) / (geometry.spacing / 2));
+      pitch = scoreNaturalPitch(64, steps);
+    }
+  } else {
+    pitch = null;
+  }
+  const page = Math.max(0, Number(document.getElementById("scorePage").value || 1) - 1);
+  scoreEditing.events = scoreEditing.events || [];
+  scoreEditing.events.push({
+    id: scoreEditing.id + "-evt-" + (scoreEditing.events.length + 1),
+    page,
+    start_beat: Number(startBeat.toFixed(4)),
+    duration_beats: Number((info.beats || 1).toFixed(4)),
+    note_type: noteType,
+    staff,
+    pitch,
+    velocity: 84
+  });
+  scoreEditing.events.sort((a, b) => (a.page - b.page) || (a.start_beat - b.start_beat) || a.id.localeCompare(b.id));
+  drawScoreCanvas();
+}
+
+function deleteScoreEventFromCanvas(clientX, clientY) {
+  if (!scoreEditing || !scoreEditing.events || scoreEditing.events.length === 0) return;
+  const canvasScore = document.getElementById("scoreCanvas");
+  const rect = canvasScore.getBoundingClientRect();
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
+  const page = Math.max(0, Number(document.getElementById("scorePage").value || 1) - 1);
+  const types = scoreTypeMap();
+  let closest = -1;
+  let minDistance = 18;
+  for (let index = 0; index < scoreEditing.events.length; index += 1) {
+    const event = scoreEditing.events[index];
+    if (Number(event.page || 0) !== page) continue;
+    const numerator = Math.max(1, Number(scoreEditing.time_signature[0]) || 4);
+    const denominator = [1, 2, 4, 8, 16, 32, 64].includes(Number(scoreEditing.time_signature[1])) ? Number(scoreEditing.time_signature[1]) : 4;
+    const beatsPerMeasure = numerator * (4 / denominator);
+    const beatsInSystem = beatsPerMeasure * ((scoreCatalog && scoreCatalog.defaults && scoreCatalog.defaults.measures_per_system) || 4);
+    const systemIndex = Math.floor(Number(event.start_beat || 0) / beatsInSystem);
+    if (systemIndex < 0 || systemIndex >= scoreGeometry.length) continue;
+    const geometry = scoreGeometry[systemIndex];
+    const beat = Number(event.start_beat || 0) - systemIndex * beatsInSystem;
+    const sx = geometry.xLeft + (beat / Math.max(0.001, beatsInSystem)) * (geometry.xRight - geometry.xLeft);
+    let sy = geometry.divider;
+    const noteType = types[event.note_type] || { is_rest: false };
+    if (!noteType.is_rest) {
+      sy = event.staff === "bass"
+        ? geometry.bassBottom - scoreStepsFromPitch(43, Number(event.pitch || 50)) * (geometry.spacing / 2)
+        : geometry.trebleBottom - scoreStepsFromPitch(64, Number(event.pitch || 64)) * (geometry.spacing / 2);
+    }
+    const distance = Math.hypot(sx - x, sy - y);
+    if (distance < minDistance) {
+      minDistance = distance;
+      closest = index;
+    }
+  }
+  if (closest >= 0) {
+    scoreEditing.events.splice(closest, 1);
+    drawScoreCanvas();
+  }
+}
+
+async function saveScoreEditor() {
+  if (!scoreEditing) return;
+  applyScoreHeader();
+  const response = await fetch("/api/scores/" + encodeURIComponent(scoreEditing.id), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(scoreEditing)
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    alert(data.error || "No se pudo guardar la partitura.");
+    return;
+  }
+  if (scoreEditorModal) scoreEditorModal.hide();
+  await loadScoreCatalog();
+  renderScoreList();
+  await loadState();
+}
+
+const scoreCanvasElement = document.getElementById("scoreCanvas");
+if (scoreCanvasElement) {
+  scoreCanvasElement.addEventListener("pointerdown", (event) => {
+    if (event.button === 0) {
+      addScoreEventFromCanvas(event.clientX, event.clientY);
+    }
+  });
+  scoreCanvasElement.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    deleteScoreEventFromCanvas(event.clientX, event.clientY);
+  });
+}
+
+const scorePageInput = document.getElementById("scorePage");
+if (scorePageInput) {
+  scorePageInput.addEventListener("change", () => {
+    if (!scoreEditing) return;
+    const pages = scorePageCount(scoreEditing);
+    const current = Math.max(1, Math.min(pages, Number(scorePageInput.value) || 1));
+    scorePageInput.value = current;
+    drawScoreCanvas();
+  });
+}
+
+window.addEventListener("resize", () => {
+  if (scoreEditing) {
+    drawScoreCanvas();
+  }
+});

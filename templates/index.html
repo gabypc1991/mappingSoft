@@ -54,10 +54,12 @@
   <section id="pianoCommands" class="piano-commands" hidden aria-label="Comandos MIDI">
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <strong>MIDI</strong>
+      <span id="pianoSource" class="badge text-bg-secondary">Sin fuente</span>
       <button class="btn btn-success btn-sm" onclick="pianoCommand('play')">Play</button>
       <button class="btn btn-secondary btn-sm" onclick="pianoCommand('pause')">Pausa</button>
       <button class="btn btn-secondary btn-sm" onclick="pianoCommand('stop')">Detener</button>
       <button class="btn btn-info btn-sm" onclick="pianoCommand('restart')">Reiniciar</button>
+      <button class="btn btn-outline-light btn-sm" onclick="openScoreLibrary()">Partituras</button>
       <label>Velocidad <input id="pianoSpeed" type="number" min="0.25" max="2" step="0.05" value="1" onchange="pianoCommand('speed', Number(this.value))"></label>
       <label><input id="pianoSound" type="checkbox" onchange="pianoCommand('sound', this.checked)"> Sonido</label>
     </div>
@@ -65,6 +67,68 @@
     <div id="pianoTime"></div>
     <div id="pianoError" class="text-warning" role="status"></div>
   </section>
+
+  <div class="modal fade" id="scoreLibraryModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-secondary">
+        <div class="modal-header border-secondary">
+          <h5 class="modal-title">Partituras</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-2 d-flex gap-2">
+            <button class="btn btn-success btn-sm" onclick="createScore()">Crear partitura</button>
+            <button class="btn btn-outline-info btn-sm" onclick="useSelectedScore()">Usar seleccionada</button>
+            <button class="btn btn-outline-light btn-sm" onclick="editSelectedScore()">Editar seleccionada</button>
+            <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedScore()">Eliminar</button>
+          </div>
+          <select id="scoreList" class="form-select form-select-sm" size="10"></select>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="scoreEditorModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-secondary score-editor-modal">
+        <div class="modal-header border-secondary">
+          <h5 class="modal-title">Editor de partitura</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body score-editor-body">
+          <div class="d-flex flex-wrap gap-2 align-items-end mb-2">
+            <label class="form-label mb-0">Nombre
+              <input id="scoreName" class="form-control form-control-sm">
+            </label>
+            <label class="form-label mb-0">Tempo
+              <input id="scoreTempo" type="number" min="20" max="280" class="form-control form-control-sm" value="120">
+            </label>
+            <label class="form-label mb-0">Compás
+              <input id="scoreNumerator" type="number" min="1" max="12" class="form-control form-control-sm" value="4">
+            </label>
+            <label class="form-label mb-0">/
+              <select id="scoreDenominator" class="form-select form-select-sm">
+                <option>1</option><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option><option>64</option>
+              </select>
+            </label>
+            <label class="form-label mb-0">Figura
+              <select id="scoreNoteType" class="form-select form-select-sm"></select>
+            </label>
+            <label class="form-label mb-0">Hoja
+              <input id="scorePage" type="number" min="1" class="form-control form-control-sm" value="1">
+            </label>
+            <button class="btn btn-outline-light btn-sm" onclick="applyScoreHeader()">Aplicar</button>
+          </div>
+          <canvas id="scoreCanvas" class="score-canvas"></canvas>
+          <div class="small text-warning mt-2">Click izquierdo agrega nota/silencio (anclado al tempo). Click derecho elimina el evento más cercano.</div>
+        </div>
+        <div class="modal-footer border-secondary">
+          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
+          <button class="btn btn-success btn-sm" onclick="saveScoreEditor()">Guardar partitura</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="menu" class="list-group">
     <button class="list-group-item list-group-item-action" onclick="openGallery('replace')">Cambiar imagen o GIF</button>

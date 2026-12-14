@@ -30,6 +30,8 @@ class PianoSettingsDialog:
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.bind("<Escape>", lambda _event: self.close())
         self.track_list = None
+        self.midi_files_list = None
+        self.project_midis = []
         self.status_label = None
         self.key_width_vars = {}
         self.scene_var = tk.StringVar()
@@ -92,14 +94,19 @@ class PianoSettingsDialog:
         parent.grid_columnconfigure(1, weight=1)
         tk.Button(
             parent,
-            text="Abrir MIDI…",
+            text="Agregar MIDI…",
             command=self._import_midi
         ).grid(row=0, column=0, padx=6, pady=8, sticky="w")
         tk.Button(
             parent,
+            text="Partituras…",
+            command=self._open_scores
+        ).grid(row=0, column=1, padx=6, pady=8, sticky="w")
+        tk.Button(
+            parent,
             text="Quitar MIDI",
             command=self._clear_midi
-        ).grid(row=0, column=1, padx=6, pady=8, sticky="w")
+        ).grid(row=0, column=2, padx=6, pady=8, sticky="w")
         self.status_label = tk.Label(
             parent,
             text="No hay archivo MIDI",
@@ -109,8 +116,34 @@ class PianoSettingsDialog:
             anchor="w"
         )
         self.status_label.grid(
-            row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=6
+            row=1, column=0, columnspan=3, sticky="ew", padx=6, pady=6
         )
+        self._label(parent, "MIDIs del proyecto:", 2)
+        self.midi_files_list = tk.Listbox(
+            parent,
+            selectmode=tk.SINGLE,
+            height=5,
+            bg="#111111",
+            fg="white",
+            selectbackground="#2d6cdf",
+            activestyle="none",
+            exportselection=False
+        )
+        self.midi_files_list.grid(
+            row=3, column=0, columnspan=3, sticky="nsew", padx=6, pady=(0, 6)
+        )
+        midi_actions = tk.Frame(parent, bg="#202020")
+        midi_actions.grid(row=4, column=0, columnspan=3, sticky="w", padx=6, pady=(0, 6))
+        tk.Button(
+            midi_actions,
+            text="Usar MIDI seleccionado",
+            command=self._use_selected_midi
+        ).pack(side="left", padx=4)
+        tk.Button(
+            midi_actions,
+            text="Eliminar archivo MIDI",
+            command=self._delete_selected_midi
+        ).pack(side="left", padx=4)
         self.track_list = tk.Listbox(
             parent,
             selectmode=tk.EXTENDED,
@@ -122,13 +155,13 @@ class PianoSettingsDialog:
             exportselection=False
         )
         self.track_list.grid(
-            row=2, column=0, columnspan=2, sticky="nsew", padx=6, pady=6
+            row=5, column=0, columnspan=3, sticky="nsew", padx=6, pady=6
         )
         self.track_list.bind("<<ListboxSelect>>", self._tracks_changed)
-        parent.grid_rowconfigure(2, weight=1)
+        parent.grid_rowconfigure(5, weight=1)
 
         transport = PianoTransport(parent, self.mapper)
-        transport.grid(row=3, column=0, columnspan=2, sticky="ew", padx=6, pady=6)
+        transport.grid(row=6, column=0, columnspan=3, sticky="ew", padx=6, pady=6)
 
     def _build_hands_tab(self, parent):
         parent.grid_columnconfigure(1, weight=1)
@@ -303,6 +336,17 @@ class PianoSettingsDialog:
             state="readonly",
             width=14
         ).grid(row=row, column=1, sticky="w", padx=6, pady=4)
+        row += 1
+        self._label(parent, "Zona de ingreso al teclado:", row)
+        zone_value = int(getattr(self.settings, "keyboard_entry_zone_eighths", 4))
+        self.entry_zone_var = tk.StringVar(value=f"{zone_value}/8")
+        ttk.Combobox(
+            parent,
+            textvariable=self.entry_zone_var,
+            values=tuple(f"{step}/8" for step in range(1, 8)),
+            state="readonly",
+            width=14
+        ).grid(row=row, column=1, sticky="w", padx=6, pady=4)
 
     def _build_mapping_tab(self, parent):
         parent.grid_columnconfigure(1, weight=1)
@@ -390,16 +434,34 @@ class PianoSettingsDialog:
             ).grid(row=row, column=2, padx=4, pady=1)
 
     def _refresh_midi(self):
+        self._refresh_project_midis()
         midi = self.session.midi_file
         self.track_list.delete(0, tk.END)
-        if midi is None:
-            self.status_label.configure(
-                text=self.session.load_warning or "No hay archivo MIDI"
+        state = self.session.get_state()
+        if self.session.source_mode == "score" and self.session.active_score_id:
+            self.track_list.insert(
+                tk.END,
+                "La fuente activa es una partitura."
             )
+            self.track_list.configure(state="disabled")
+            source_name = state.get("source_name", "Partitura")
+            self.status_label.configure(
+                text=(
+                    f"Partitura activa: {source_name}\n"
+                    f"Duración: {self._time_label(state['duration'])}"
+                )
+            )
+            return
+        self.track_list.configure(state="normal")
+        if midi is None:
+            label = self.session.load_warning or "No hay archivo MIDI"
+            if self.session.scores:
+                label += "\nPodés usar una partitura desde Partituras…"
+            self.status_label.configure(text=label)
             return
         self.status_label.configure(
             text=(
-                f"{os.path.basename(midi.path)}\n"
+                f"{os.path.basename(getattr(midi, 'path', 'MIDI'))}\n"
                 f"Formato {midi.format} | {len(midi.tracks)} pistas | "
                 f"{len(midi.notes)} notas | {len(midi.chords)} acordes | "
                 f"{self._time_label(midi.duration)}"
@@ -418,6 +480,48 @@ class PianoSettingsDialog:
             if track.index in selected:
                 self.track_list.selection_set(track.index)
         self._refreshing_tracks = False
+
+    def _refresh_project_midis(self):
+        if self.midi_files_list is None:
+            return
+        self.project_midis = self.session.list_project_midis()
+        self.midi_files_list.delete(0, tk.END)
+        current = self.settings.midi_file
+        selected_index = None
+        for index, path in enumerate(self.project_midis):
+            marker = " ✓" if path == current and self.session.source_mode == "midi" else ""
+            self.midi_files_list.insert(
+                tk.END,
+                f"{os.path.basename(path)}{marker}"
+            )
+            if path == current:
+                selected_index = index
+        if selected_index is not None:
+            self.midi_files_list.selection_set(selected_index)
+        elif self.project_midis:
+            self.midi_files_list.selection_set(0)
+
+    def _selected_project_midi(self):
+        if self.midi_files_list is None:
+            return None
+        selection = self.midi_files_list.curselection()
+        if not selection:
+            return None
+        index = selection[0]
+        if not 0 <= index < len(self.project_midis):
+            return None
+        return self.project_midis[index]
+
+    def _open_scores(self):
+        from piano.score_editor import ScoreLibraryDialog
+
+        def on_changed():
+            self._refresh_midi()
+            self.mapper.redraw()
+            if self.mapper.player_windows and not self.mapper.execution_mode:
+                self.mapper.show_edit_outputs()
+
+        ScoreLibraryDialog(self.window, self.session, on_changed)
 
     @staticmethod
     def _time_label(seconds):
@@ -441,6 +545,44 @@ class PianoSettingsDialog:
     def _clear_midi(self):
         self.session.clear_midi()
         self._refresh_midi()
+
+    def _use_selected_midi(self):
+        midi_file = self._selected_project_midi()
+        if midi_file is None:
+            messagebox.showinfo(
+                "Piano MIDI",
+                "Seleccioná un archivo MIDI del proyecto.",
+                parent=self.window
+            )
+            return
+        try:
+            self.session.use_project_midi(midi_file)
+            self._refresh_midi()
+            self.mapper.redraw()
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Piano MIDI", str(error), parent=self.window)
+
+    def _delete_selected_midi(self):
+        midi_file = self._selected_project_midi()
+        if midi_file is None:
+            messagebox.showinfo(
+                "Piano MIDI",
+                "Seleccioná un archivo MIDI del proyecto.",
+                parent=self.window
+            )
+            return
+        if not messagebox.askyesno(
+            "Piano MIDI",
+            f"¿Eliminar {os.path.basename(midi_file)} del proyecto?",
+            parent=self.window
+        ):
+            return
+        try:
+            self.session.delete_project_midi(midi_file)
+            self._refresh_midi()
+            self.mapper.redraw()
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Piano MIDI", str(error), parent=self.window)
 
     def _tracks_changed(self, _event=None):
         if self._refreshing_tracks or self.session.midi_file is None:
@@ -592,6 +734,7 @@ class PianoSettingsDialog:
                 keyboard_min_pitch=int(self.keyboard_min_var.get()),
                 keyboard_max_pitch=int(self.keyboard_max_var.get()),
                 anticipation_orientation=self.orientation_var.get(),
+                keyboard_entry_zone_eighths=int(self.entry_zone_var.get().split("/", 1)[0]),
                 **{
                     key: variable.get()
                     for key, variable in self.anticipation_vars.items()

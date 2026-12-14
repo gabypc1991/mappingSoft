@@ -22,6 +22,7 @@ DEFAULT_SETTINGS = {
     "incorrect_color": "#ff5555",
     "anticipation_seconds": 5.0,
     "anticipation_scale": 1.0,
+    "keyboard_entry_zone_eighths": 4,
     "note_spacing": 1.0,
     "indicator_size": 0.8,
     "anticipation_orientation": "vertical",
@@ -70,6 +71,7 @@ class PianoSettings:
         bounded_int("left_max_pitch", 59, data["keyboard_min_pitch"], data["keyboard_max_pitch"])
         bounded_float("anticipation_seconds", 5.0, 0.25, 30.0)
         bounded_float("anticipation_scale", 1.0, 0.1, 5.0)
+        bounded_int("keyboard_entry_zone_eighths", 4, 1, 7)
         bounded_float("note_spacing", 1.0, 0.1, 4.0)
         bounded_float("indicator_size", 0.8, 0.1, 1.0)
 

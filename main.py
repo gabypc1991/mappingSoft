@@ -3654,7 +3654,7 @@ class VideoMapper:
     def piano_command(self, action, value=None):
         session = self.piano_session
         if not session.loaded:
-            raise ValueError("Importá un archivo MIDI antes de usar los comandos.")
+            raise ValueError("Importá un MIDI o seleccioná una partitura antes de usar los comandos.")
         if action in ("seek", "speed"):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError("El comando necesita un valor numérico.")
@@ -5916,6 +5916,7 @@ class VideoMapper:
             )
             if (
                 self.piano_session.loaded
+                or bool(getattr(self.piano_session, "scores", []))
                 or has_piano_faces
                 or os.path.isfile(piano_file)
             ):
@@ -7241,7 +7242,7 @@ class VideoMapper:
             if not isinstance(data, dict) or not isinstance(data.get("action"), str):
                 return jsonify({"error": "Comando MIDI no válido."}), 400
             if not self.piano_session.loaded:
-                return jsonify({"error": "No hay un MIDI cargado."}), 409
+                return jsonify({"error": "No hay una fuente activa (MIDI o partitura)."}), 409
             try:
                 result = self.run_on_ui_thread(
                     lambda: self.piano_command(data["action"], data.get("value"))
@@ -7249,6 +7250,71 @@ class VideoMapper:
             except (OSError, ValueError, RuntimeError) as error:
                 return jsonify({"error": str(error)}), 400
             return jsonify(result)
+
+        @app.route("/api/scores")
+        def web_scores():
+            return jsonify(self.piano_session.score_catalog())
+
+        @app.route("/api/scores", methods=["POST"])
+        def web_create_score():
+            data = request.get_json(silent=True) or {}
+            name = data.get("name", "Partitura")
+            try:
+                created = self.run_on_ui_thread(
+                    lambda: self.piano_session.create_score(name)
+                )
+                self.run_on_ui_thread(self.piano_session.save_project)
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+            return jsonify(created)
+
+        @app.route("/api/scores/<score_id>")
+        def web_get_score(score_id):
+            score = self.piano_session.get_score(score_id)
+            if score is None:
+                return jsonify({"error": "Partitura no encontrada."}), 404
+            return jsonify(score)
+
+        @app.route("/api/scores/<score_id>", methods=["PUT"])
+        def web_update_score(score_id):
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                return jsonify({"error": "Datos de partitura inválidos."}), 400
+            if data.get("id") != score_id:
+                return jsonify({"error": "La partitura no coincide con la ruta."}), 400
+            try:
+                updated = self.run_on_ui_thread(
+                    lambda: self.piano_session.update_score(data)
+                )
+                self.run_on_ui_thread(self.piano_session.save_project)
+                self.schedule_ui_refresh()
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+            return jsonify(updated)
+
+        @app.route("/api/scores/<score_id>", methods=["DELETE"])
+        def web_delete_score(score_id):
+            try:
+                self.run_on_ui_thread(lambda: self.piano_session.delete_score(score_id))
+                self.run_on_ui_thread(self.piano_session.save_project)
+                self.schedule_ui_refresh()
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+            return jsonify({"ok": True})
+
+        @app.route("/api/scores/use", methods=["POST"])
+        def web_use_score():
+            data = request.get_json(silent=True) or {}
+            score_id = data.get("id")
+            if not isinstance(score_id, str) or not score_id:
+                return jsonify({"error": "Partitura inválida."}), 400
+            try:
+                self.run_on_ui_thread(lambda: self.piano_session.use_score(score_id))
+                self.run_on_ui_thread(self.piano_session.save_project)
+                self.schedule_ui_refresh()
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+            return jsonify(self.piano_session.get_state())
 
     def safe_upload_filename(
         self,

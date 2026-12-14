@@ -1,7 +1,13 @@
 import cv2
 import numpy as np
 
-from piano.piano_renderer import hand_state_color, hex_to_bgr, note_name
+from piano.piano_renderer import (
+    ANTICIPATION_LINE_RATIO,
+    anticipation_window_seconds,
+    hand_state_color,
+    hex_to_bgr,
+    note_name
+)
 
 
 def render_anticipation(width, height, notes, now, settings, hands, selected_tracks=None, show_guides=True):
@@ -10,14 +16,14 @@ def render_anticipation(width, height, notes, now, settings, hands, selected_tra
     image = np.zeros((height, width, 3), dtype=np.uint8)
     vertical = settings.anticipation_orientation == "vertical"
     extent = height if vertical else width
-    line_position = int(extent * 0.82)
+    line_position = int(extent * ANTICIPATION_LINE_RATIO)
     if show_guides:
         if vertical:
             cv2.line(image, (0, line_position), (width - 1, line_position), (170, 170, 170), 2)
         else:
             cv2.line(image, (line_position, 0), (line_position, height - 1), (170, 170, 170), 2)
 
-    window_seconds = max(0.25, settings.anticipation_seconds / settings.anticipation_scale)
+    window_seconds = anticipation_window_seconds(settings)
     min_pitch = settings.keyboard_min_pitch
     max_pitch = settings.keyboard_max_pitch
     visible = [
