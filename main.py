@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 import json
 import math
 import os
@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image, ImageSequence, ImageTk
 
 from interactive_game import GameConfig, GameEngine, VisionBackend
+from piano import PianoSession
 
 IMAGE_EXTENSIONS = (
     ".png",
@@ -64,7 +65,8 @@ class Face:
         flip_y=False,
         rotation_degrees=0,
         shape="rectangle",
-        depth_point=None
+        depth_point=None,
+        content_source=None
     ):
 
         self.points = points or [
@@ -81,6 +83,11 @@ class Face:
         self.rotation_degrees = rotation_degrees % 360
         self.shape = "circle" if shape == "circle" else "rectangle"
         self.depth_point = depth_point
+        self.content_source = (
+            content_source
+            if content_source in ("piano_keyboard", "piano_anticipation")
+            else None
+        )
 
         self.image = None
 
@@ -319,6 +326,11 @@ class VideoMapper:
         self.player_windows = {}
 
         self.player_running = False
+        self.piano_session = PianoSession()
+        self.piano_dialog = None
+        self.piano_config_available = True
+        self.piano_transport_window = None
+        self.piano_preview_after = None
 
         self.execution_mode = False
 
@@ -1090,78 +1102,8 @@ class VideoMapper:
 
         tk.Button(
             self.top,
-            text="Web",
-            command=self.start_web_server
-        ).pack(
-            side="left",
-            padx=4,
-            pady=5
-        )
-
-        tk.Button(
-            self.top,
-            text="+ Cara",
-            command=self.add_face
-        ).pack(
-            side="left",
-            padx=4,
-            pady=5
-        )
-
-        tk.Button(
-            self.top,
-            text="+ Círculo",
-            command=self.add_circular_face
-        ).pack(
-            side="left",
-            padx=4,
-            pady=5
-        )
-
-        tk.Button(
-            self.top,
-            text="+ Juego",
-            command=self.add_game_area
-        ).pack(
-            side="left",
-            padx=4,
-            pady=5
-        )
-
-        tk.Button(
-            self.top,
-            text="Config juego",
-            command=self.configure_selected_game
-        ).pack(
-            side="left",
-            padx=4,
-            pady=5
-        )
-
-        tk.Button(
-            self.top,
-            text="Cámara",
-            command=self.open_camera_debug_window
-        ).pack(
-            side="left",
-            padx=4,
-            pady=5
-        )
-
-        tk.Button(
-            self.top,
-            text="Galería",
-            command=lambda: self.open_gallery("add")
-        ).pack(
-            side="left",
-            padx=4,
-            pady=5
-        )
-
-        tk.Button(
-            self.top,
-            text="Archivo",
-            command=self.change_face_file
+            text="Piano",
+            command=self.open_piano_settings
         ).pack(
             side="left",
             padx=4,
@@ -1234,6 +1176,21 @@ class VideoMapper:
             60,
             60,
             window=self.add_face_button
+        )
+
+        self.add_tools_button = tk.Button(
+            self.canvas,
+            text="⋮",
+            font=("Arial", 16, "bold"),
+            command=self.show_canvas_tools_menu,
+            width=3,
+            height=1
+        )
+
+        self.canvas.create_window(
+            60,
+            124,
+            window=self.add_tools_button
         )
 
         self.root.bind(
@@ -1492,6 +1449,7 @@ class VideoMapper:
                 face_to_update = face
 
             face_to_update.filename = stored_path
+            face_to_update.content_source = None
             face_to_update.load_file()
             self.selected_face = face_to_update
             self.save_project(notify=False)
@@ -1816,6 +1774,17 @@ class VideoMapper:
         self.set_current_project_dir(
             project_dir
         )
+        try:
+            self.piano_session.load_project(project_dir)
+            self.piano_config_available = True
+        except (OSError, ValueError, TypeError) as error:
+            self.piano_session = PianoSession()
+            self.piano_session.project_dir = os.path.abspath(project_dir)
+            self.piano_config_available = False
+            messagebox.showerror(
+                "Piano MIDI",
+                f"No se pudo cargar piano.json:\n{error}"
+            )
 
         self.scenes = []
         self.current_scene = None
@@ -1986,6 +1955,32 @@ class VideoMapper:
 
             dialog.destroy()
 
+        def open_piano_mode():
+            selection = listbox.curselection()
+            if selection:
+                selected_name = listbox.get(selection[0])
+                selected_path = os.path.join(
+                    self.projects_root_dir,
+                    selected_name
+                )
+                self.load_project_by_dir(selected_path)
+                result["opened"] = True
+                result["open_piano"] = True
+                dialog.destroy()
+                return
+
+            if self.current_project_dir:
+                result["opened"] = True
+                result["open_piano"] = True
+                dialog.destroy()
+                return
+
+            messagebox.showinfo(
+                "Piano MIDI",
+                "Seleccioná o creá un proyecto antes de abrir el modo MIDI.",
+                parent=dialog
+            )
+
         def close_dialog():
 
             result["opened"] = False
@@ -2016,6 +2011,15 @@ class VideoMapper:
             controls,
             text="Crear nuevo",
             command=create_project
+        ).pack(
+            side="left",
+            padx=4
+        )
+
+        tk.Button(
+            controls,
+            text="Piano MIDI",
+            command=open_piano_mode
         ).pack(
             side="left",
             padx=4
@@ -2068,6 +2072,9 @@ class VideoMapper:
         if result["opened"]:
 
             self.refresh_desktop_ui()
+
+        if result.get("open_piano"):
+            self.open_piano_settings()
 
         return result["opened"]
 
@@ -3567,6 +3574,208 @@ class VideoMapper:
         self.camera_debug_window.protocol("WM_DELETE_WINDOW", on_close)
         self.update_camera_debug_window()
 
+    def open_piano_settings(self):
+        if self.is_execution_mode():
+            self.show_piano_transport()
+            return
+
+        if self.piano_dialog is not None:
+            try:
+                if self.piano_dialog.window.winfo_exists():
+                    self.piano_dialog.window.lift()
+                    return
+            except tk.TclError:
+                self.piano_dialog = None
+
+        if not self.require_project_for_desktop_action():
+            return
+
+        if self.piano_dialog is not None:
+            try:
+                if self.piano_dialog.window.winfo_exists():
+                    self.piano_dialog.window.lift()
+                    return
+            except tk.TclError:
+                self.piano_dialog = None
+
+        try:
+            self.piano_session.load_project(self.current_project_dir)
+            self.piano_config_available = True
+        except (OSError, ValueError, TypeError) as error:
+            messagebox.showerror(
+                "Piano MIDI",
+                f"No se pudo cargar piano.json:\n{error}"
+            )
+            self.piano_config_available = False
+            return
+
+        from piano.piano_dialog import PianoSettingsDialog
+
+        self.piano_dialog = PianoSettingsDialog(
+            self.root,
+            self,
+            self.piano_session
+        )
+
+    def show_piano_transport(self):
+        if not self.piano_session.loaded or self.web_control_active:
+            return
+        if self.piano_transport_window is not None:
+            self.piano_transport_window.lift()
+            return
+        from piano.piano_transport import PianoTransport
+
+        window = tk.Toplevel(self.root)
+        window.title("Comandos MIDI")
+        window.configure(bg="#202020")
+        window.transient(self.root)
+        x = self.root.winfo_rootx() + 30
+        y = self.root.winfo_rooty() + 80
+        window.geometry(
+            f"560x220{x:+d}{y:+d}"
+        )
+        PianoTransport(window, self).pack(fill="both", expand=True, padx=10, pady=10)
+        self.piano_transport_window = window
+
+        def close():
+            self.piano_transport_window = None
+            window.destroy()
+
+        window.protocol("WM_DELETE_WINDOW", close)
+
+    def refresh_piano_preview(self):
+        self.piano_preview_after = None
+        if not self.execution_mode or not self.piano_session.loaded:
+            return
+        if not self.web_control_active:
+            self.redraw()
+        self.piano_preview_after = self.root.after(100, self.refresh_piano_preview)
+
+    def piano_command(self, action, value=None):
+        session = self.piano_session
+        if not session.loaded:
+            raise ValueError("Importá un archivo MIDI antes de usar los comandos.")
+        if action in ("seek", "speed"):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("El comando necesita un valor numérico.")
+            if not math.isfinite(value):
+                raise ValueError("El valor numérico no es válido.")
+            if action == "seek" and not 0 <= value <= session.engine.duration:
+                raise ValueError("La posición está fuera de la duración del MIDI.")
+            if action == "speed" and not 0.25 <= value <= 2:
+                raise ValueError("La velocidad debe estar entre 0.25 y 2.")
+        if action in ("play", "restart"):
+            if action == "restart":
+                session.seek(0)
+            if self.execution_mode:
+                session.start()
+            elif not self.execute_scenes(notify=False):
+                raise ValueError("No se pudo iniciar la salida de escenas.")
+            if self.piano_dialog is not None:
+                self.piano_dialog.window.grab_release()
+        elif action == "pause":
+            session.pause()
+        elif action == "stop":
+            session.stop()
+        elif action == "seek":
+            session.seek(value)
+        elif action == "speed":
+            session.set_speed(value)
+        elif action == "sound":
+            if not isinstance(value, bool):
+                raise ValueError("El sonido necesita un valor booleano.")
+            session.set_sound(value)
+            session.save_project()
+        else:
+            raise ValueError("Comando MIDI no válido.")
+        self.redraw()
+        return session.get_state()
+
+    def assign_piano_surface(self, scene, face_index, role):
+        if role not in ("piano_keyboard", "piano_anticipation"):
+            raise ValueError("Tipo de superficie MIDI no válido.")
+        if scene not in self.scenes:
+            raise ValueError("La escena seleccionada ya no existe.")
+        if face_index is not None and not 0 <= face_index < len(scene.faces):
+            raise ValueError("La cara seleccionada ya no existe.")
+
+        for current_scene in self.scenes:
+            for face in current_scene.faces:
+                if face.content_source == role:
+                    face.content_source = None
+
+        if face_index is not None:
+            face = scene.faces[face_index]
+            face.filename = ""
+            face.load_file()
+            face.content_source = role
+            face.cached_warp_key = None
+            self.selected_face = face
+
+        self.save_project(notify=False)
+        self.redraw()
+        if self.player_windows and not self.execution_mode:
+            self.show_edit_outputs()
+
+    def create_piano_surface(self, role, scene):
+        if role not in ("piano_keyboard", "piano_anticipation"):
+            raise ValueError("Tipo de superficie MIDI no válido.")
+        if scene not in self.scenes:
+            raise ValueError("La escena seleccionada ya no existe.")
+
+        existing = next(
+            (
+                face for current_scene in self.scenes
+                for face in current_scene.faces
+                if face.content_source == role
+            ),
+            None
+        )
+        if existing is not None:
+            for current_scene in self.scenes:
+                if existing in current_scene.faces and current_scene is not scene:
+                    current_scene.faces.remove(existing)
+                    scene.faces.append(existing)
+                    break
+            for current_scene in self.scenes:
+                for face in current_scene.faces:
+                    if face is not existing and face.content_source == role:
+                        face.content_source = None
+            existing.content_source = role
+            self.selected_face = existing
+            existing.cached_warp_key = None
+            self.save_project(notify=False)
+            self.redraw()
+            if self.player_windows and not self.execution_mode:
+                self.show_edit_outputs()
+            return
+
+        width, height = self.get_scene_space(scene)
+        if role == "piano_keyboard":
+            left, top, right, bottom = (
+                width * 0.05, height * 0.60, width * 0.95, height * 0.96
+            )
+        else:
+            left, top, right, bottom = (
+                width * 0.15, height * 0.08, width * 0.85, height * 0.45
+            )
+        face = Face(
+            points=[
+                [int(left), int(top)],
+                [int(right), int(top)],
+                [int(right), int(bottom)],
+                [int(left), int(bottom)]
+            ],
+            content_source=role
+        )
+        scene.faces.append(face)
+        if scene is self.current_scene:
+            self.selected_face = face
+        self.save_project(notify=False)
+        self.redraw()
+        if self.player_windows and not self.execution_mode:
+            self.show_edit_outputs()
+
     def update_camera_debug_window(self):
 
         if self.camera_debug_window is None:
@@ -3624,7 +3833,18 @@ class VideoMapper:
         target_height=None
     ):
 
-        if face.is_animated:
+        if face.content_source:
+
+            frame_width = max(2, int(target_width or 640))
+            frame_height = max(2, int(target_height or 360))
+            frame = self.piano_session.get_frame(
+                face.content_source,
+                frame_width,
+                frame_height,
+                playback=playback
+            )
+
+        elif face.is_animated:
 
             frame = face.get_current_frame(
                 playback=playback
@@ -3853,9 +4073,9 @@ class VideoMapper:
 
             # Cachea caras estáticas para evitar recalcular perspectiva cada frame.
             can_cache = (
-                (not face.is_animated)
+                (not face.is_animated and not face.content_source)
                 or
-                (face.is_animated and not playback)
+                (face.is_animated and not playback and not face.content_source)
             )
 
             destination_key = tuple(
@@ -3875,6 +4095,7 @@ class VideoMapper:
                 face.rotation_degrees,
                 face.shape,
                 tuple(face.depth_point) if face.depth_point else None,
+                face.content_source,
                 face.is_animated,
                 playback,
                 destination_key
@@ -4306,7 +4527,7 @@ class VideoMapper:
                 self.canvas_width,
                 self.canvas_height,
                 self.current_scene,
-                playback=False,
+                playback=self.execution_mode and self.piano_session.loaded,
                 show_game_guides=True
             )
 
@@ -4485,6 +4706,22 @@ class VideoMapper:
                             tags="face_grid"
                         )
 
+                if face.content_source:
+                    label = (
+                        "Teclado MIDI"
+                        if face.content_source == "piano_keyboard"
+                        else "Anticipación MIDI"
+                    )
+                    self.canvas.create_text(
+                        min(point[0] for point in canvas_points) + 8,
+                        min(point[1] for point in canvas_points) + 8,
+                        text=label,
+                        fill="#f1fa8c",
+                        anchor="nw",
+                        font=("Arial", 10, "bold"),
+                        tags="piano_surface_label"
+                    )
+
                 if face == self.selected_face:
 
                     if face.depth_point is not None:
@@ -4591,6 +4828,76 @@ class VideoMapper:
 
         return None
 
+    def add_edit_tools_to_menu(
+        self,
+        menu,
+        include_game_config=True,
+        include_camera=True
+    ):
+
+        menu.add_command(
+            label="Web",
+            command=self.start_web_server
+        )
+        menu.add_command(
+            label="+ Cara",
+            command=self.add_face
+        )
+        menu.add_command(
+            label="+ Círculo",
+            command=self.add_circular_face
+        )
+        menu.add_command(
+            label="+ Juego",
+            command=self.add_game_area
+        )
+        if include_game_config:
+            menu.add_command(
+                label="Config juego",
+                command=self.configure_selected_game
+            )
+        if include_camera:
+            menu.add_command(
+                label="Cámara",
+                command=self.open_camera_debug_window
+            )
+        menu.add_command(
+            label="Galería",
+            command=lambda: self.open_gallery("add")
+        )
+        menu.add_command(
+            label="Archivo",
+            command=self.change_face_file
+        )
+
+    def show_canvas_tools_menu(
+        self,
+        event=None
+    ):
+
+        if self.is_execution_mode():
+            self.warn_execution_mode()
+            return
+
+        menu = tk.Menu(self.root, tearoff=0)
+        self.add_edit_tools_to_menu(menu)
+
+        if event is not None:
+            x_root = event.x_root
+            y_root = event.y_root
+        else:
+            self.root.update_idletasks()
+            x_root = self.add_tools_button.winfo_rootx()
+            y_root = (
+                self.add_tools_button.winfo_rooty()
+                + self.add_tools_button.winfo_height()
+            )
+
+        try:
+            menu.tk_popup(x_root, y_root)
+        finally:
+            menu.grab_release()
+
     def show_face_context_menu(
         self,
         event
@@ -4635,6 +4942,12 @@ class VideoMapper:
                 label="Eliminar juego",
                 command=self.delete_selected_game
             )
+            menu.add_separator()
+            self.add_edit_tools_to_menu(
+                menu,
+                include_game_config=False,
+                include_camera=False
+            )
             try:
                 menu.tk_popup(event.x_root, event.y_root)
             finally:
@@ -4642,6 +4955,7 @@ class VideoMapper:
             return
 
         if face is None:
+            self.show_canvas_tools_menu(event)
             return
 
         self.selected_face = face
@@ -4717,6 +5031,8 @@ class VideoMapper:
             label="Eliminar cara",
             command=self.delete_selected_face
         )
+        menu.add_separator()
+        self.add_edit_tools_to_menu(menu)
 
         try:
 
@@ -5503,7 +5819,7 @@ class VideoMapper:
     ):
 
         if not self.ensure_current_project():
-            return
+            return False
 
         if not self.project_file:
 
@@ -5563,7 +5879,9 @@ class VideoMapper:
 
                     "shape": face.shape,
 
-                    "depth_point": face.depth_point
+                    "depth_point": face.depth_point,
+
+                    "content_source": face.content_source
                 })
 
             data[
@@ -5587,6 +5905,23 @@ class VideoMapper:
                     ensure_ascii=False
                 )
 
+            piano_file = os.path.join(
+                self.current_project_dir,
+                "piano.json"
+            )
+            has_piano_faces = any(
+                face.content_source
+                for scene in self.scenes
+                for face in scene.faces
+            )
+            if (
+                self.piano_session.loaded
+                or has_piano_faces
+                or os.path.isfile(piano_file)
+            ):
+                if self.piano_config_available:
+                    self.piano_session.save_project()
+
             if notify:
 
                 messagebox.showinfo(
@@ -5594,12 +5929,15 @@ class VideoMapper:
                     "Proyecto guardado."
                 )
 
+            return True
+
         except Exception as e:
 
             messagebox.showerror(
                 "Error",
                 str(e)
             )
+            return False
 
     # =========================================================
     # ABRIR
@@ -5629,6 +5967,17 @@ class VideoMapper:
         self.set_current_project_dir(
             project_dir
         )
+        try:
+            self.piano_session.load_project(project_dir)
+            self.piano_config_available = True
+        except (OSError, ValueError, TypeError) as error:
+            messagebox.showerror(
+                "Piano MIDI",
+                f"No se pudo cargar piano.json:\n{error}"
+            )
+            self.piano_session = PianoSession()
+            self.piano_session.project_dir = os.path.abspath(project_dir)
+            self.piano_config_available = False
 
         self.project_name = data.get(
             "name",
@@ -5716,6 +6065,9 @@ class VideoMapper:
                     ),
                     depth_point=face_data.get(
                         "depth_point"
+                    ),
+                    content_source=face_data.get(
+                        "content_source"
                     )
                 )
 
@@ -6046,6 +6398,7 @@ class VideoMapper:
                     return jsonify({"ok": False, "error": "Acción inválida."}), 400
 
                 face.filename = stored_path
+                face.content_source = None
                 face.load_file()
                 self.save_project(notify=False)
 
@@ -6544,6 +6897,7 @@ class VideoMapper:
                     }), 400
 
                 face.filename = path
+                face.content_source = None
                 face.load_file()
 
                 self.save_project(
@@ -6793,6 +7147,7 @@ class VideoMapper:
                     }), 404
 
                 face.filename = path
+                face.content_source = None
                 face.load_file()
 
                 self.save_project(
@@ -6840,10 +7195,14 @@ class VideoMapper:
                     "error": "Debes abrir o crear un proyecto."
                 }), 409
 
-            self.root.after(
-                0,
-                self.execute_scenes
-            )
+            try:
+                started = self.run_on_ui_thread(lambda: self.execute_scenes(notify=False))
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"ok": False, "error": str(error)}), 400
+            if not started:
+                return jsonify({
+                    "ok": False, "error": "No se pudo iniciar la salida de escenas."
+                }), 409
 
             return jsonify({
                 "ok": True
@@ -6871,6 +7230,25 @@ class VideoMapper:
                     "boundary=frame"
                 )
             )
+
+        @app.route("/api/piano")
+        def web_piano_state():
+            return jsonify(self.piano_session.get_state())
+
+        @app.route("/api/piano", methods=["POST"])
+        def web_piano_command():
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict) or not isinstance(data.get("action"), str):
+                return jsonify({"error": "Comando MIDI no válido."}), 400
+            if not self.piano_session.loaded:
+                return jsonify({"error": "No hay un MIDI cargado."}), 409
+            try:
+                result = self.run_on_ui_thread(
+                    lambda: self.piano_command(data["action"], data.get("value"))
+                )
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+            return jsonify(result)
 
     def safe_upload_filename(
         self,
@@ -7052,14 +7430,15 @@ class VideoMapper:
                         "path": project["path"]
                     }
                     for project in self.get_project_list()
-                ]
+                ],
+                "piano": self.piano_session.get_state()
             }
 
     def web_stream_frames(self):
 
         while True:
 
-            if self.execution_mode:
+            if self.execution_mode and not self.piano_session.loaded:
 
                 time.sleep(
                     0.1
@@ -7081,7 +7460,7 @@ class VideoMapper:
                         width,
                         height,
                         self.current_scene,
-                        playback=False
+                        playback=self.execution_mode
                     )
 
                 ok, buffer = cv2.imencode(
@@ -7148,16 +7527,25 @@ class VideoMapper:
     # REPRODUCCIÓN
     # =========================================================
 
-    def execute_scenes(self):
+    def execute_scenes(self, notify=True):
 
         if not self.require_project_for_desktop_action():
-            return
+            return False
 
         if not self.scenes:
-            return
+            return False
 
         if not self.validate_scene_outputs():
-            return
+            return False
+
+        if self.piano_session.loaded:
+            try:
+                self.piano_session.start()
+            except (OSError, ValueError, RuntimeError) as error:
+                if not notify:
+                    raise
+                messagebox.showerror("Piano MIDI", str(error))
+                return False
 
         self.execution_mode = True
 
@@ -7186,6 +7574,11 @@ class VideoMapper:
             self.play_scene(
                 scene
             )
+        if self.piano_session.loaded:
+            self.show_piano_transport()
+            if self.piano_preview_after is None:
+                self.piano_preview_after = self.root.after(100, self.refresh_piano_preview)
+        return True
 
     def exit_execution_mode(self):
 
@@ -7214,6 +7607,8 @@ class VideoMapper:
         self.root.lift()
 
     def stop_execution_workers(self):
+        self.close_piano_controls()
+        self.piano_session.stop()
 
         for scene in self.scenes:
 
@@ -7229,6 +7624,14 @@ class VideoMapper:
 
             if stop_event is not None:
                 stop_event.set()
+
+    def close_piano_controls(self):
+        if getattr(self, "piano_preview_after", None) is not None:
+            self.root.after_cancel(self.piano_preview_after)
+            self.piano_preview_after = None
+        if getattr(self, "piano_transport_window", None) is not None:
+            self.piano_transport_window.destroy()
+            self.piano_transport_window = None
 
     def show_edit_outputs(self):
 
@@ -7704,6 +8107,8 @@ class VideoMapper:
     # =========================================================
 
     def close_all_media(self):
+        self.close_piano_controls()
+        self.piano_session.stop()
 
         for scene in self.scenes:
 
@@ -7732,6 +8137,7 @@ class VideoMapper:
 
         else:
 
+            self.piano_session.stop()
             self.vision_backend.stop()
             self.root.destroy()
 

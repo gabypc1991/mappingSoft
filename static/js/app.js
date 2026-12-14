@@ -15,6 +15,13 @@ let longPressTimer = null;
 let longPressTriggered = false;
 let touchStartX = 0;
 let touchStartY = 0;
+let pianoState = null;
+let pianoPolling = false;
+let pianoSeeking = false;
+let pianoSeekPending = null;
+let pianoSeekInFlight = false;
+let pianoSeekTimer = null;
+let pianoCommandError = "";
 
 const LONG_PRESS_MS = 520;
 const LONG_PRESS_MOVE_THRESHOLD = 12;
@@ -98,6 +105,7 @@ function syncControls() {
   }
 
   syncProjectControls();
+  syncPianoControls(state.piano);
 }
 
 function syncProjectControls() {
@@ -248,6 +256,9 @@ function createProjectiveGuide(points) {
 function draw() {
   fit();
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (state && state.execution_mode) {
+    return;
+  }
 
   const scene = currentScene();
   if (!scene) {
@@ -824,7 +835,8 @@ async function releaseControl() {
 async function executeAll() {
   try {
     await apiWithProjectGuard("/api/control/execute", { method: "POST" });
-  } catch {
+  } catch (error) {
+    if (error.message !== "project_required") alert(error.message);
     return;
   }
   setTimeout(loadState, 300);
@@ -884,8 +896,97 @@ async function openSelectedProject() {
 
 window.addEventListener("resize", draw);
 setInterval(() => {
-  if (!state || !state.execution_mode) {
-    loadState();
-  }
+  loadState().catch((error) => console.error("Error actualizando estado:", error));
 }, 1500);
 loadState();
+
+function pianoTime(seconds) {
+  const ticks = Math.max(0, Math.round(seconds * 100));
+  const minutes = Math.floor(ticks / 6000);
+  return String(minutes).padStart(2, "0") + ":" + ((ticks % 6000) / 100).toFixed(2).padStart(5, "0");
+}
+
+function syncPianoControls(data) {
+  if (!data) return;
+  pianoState = data;
+  document.getElementById("pianoCommands").hidden = !data.loaded;
+  const slider = document.getElementById("pianoPosition");
+  slider.max = Math.max(data.duration, 0.01);
+  if (!pianoSeeking && !pianoSeekInFlight && pianoSeekPending === null) {
+    slider.value = data.position;
+  }
+  const speed = document.getElementById("pianoSpeed");
+  if (document.activeElement !== speed) speed.value = data.speed;
+  document.getElementById("pianoSound").checked = data.sound_enabled;
+  document.getElementById("pianoTime").textContent =
+    (data.playing ? "Play" : "Pausa") + " | " + pianoTime(data.position) + " / " + pianoTime(data.duration);
+  document.getElementById("pianoError").textContent = data.error || pianoCommandError;
+}
+
+async function pianoCommand(action, value) {
+  try {
+    const response = await fetch("/api/piano", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, value })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Error en comando MIDI.");
+    pianoCommandError = "";
+    syncPianoControls(data);
+    if (action === "play" || action === "restart") {
+      await loadState();
+    }
+    return data;
+  } catch (error) {
+    pianoCommandError = error.message;
+    document.getElementById("pianoError").textContent = error.message;
+    console.error("Error en comando MIDI:", error);
+    return null;
+  }
+}
+
+async function sendPianoSeek() {
+  pianoSeekTimer = null;
+  if (pianoSeekInFlight || pianoSeekPending === null) return;
+  const position = pianoSeekPending;
+  pianoSeekPending = null;
+  pianoSeekInFlight = true;
+  try {
+    await pianoCommand("seek", position);
+  } finally {
+    pianoSeekInFlight = false;
+    if (pianoSeekPending !== null) sendPianoSeek();
+  }
+}
+
+const pianoSlider = document.getElementById("pianoPosition");
+pianoSlider.addEventListener("pointerdown", () => { pianoSeeking = true; });
+pianoSlider.addEventListener("input", () => {
+  pianoSeekPending = Number(pianoSlider.value);
+  if (pianoSeekTimer === null) pianoSeekTimer = setTimeout(sendPianoSeek, 60);
+});
+function endPianoSeek() {
+  pianoSeeking = false;
+  if (pianoSeekTimer !== null) clearTimeout(pianoSeekTimer);
+  pianoSeekTimer = null;
+  sendPianoSeek();
+}
+pianoSlider.addEventListener("change", endPianoSeek);
+window.addEventListener("pointerup", () => {
+  if (pianoSeeking) endPianoSeek();
+});
+window.addEventListener("pointercancel", endPianoSeek);
+setInterval(async () => {
+  if (!pianoState || !pianoState.loaded || pianoPolling) return;
+  pianoPolling = true;
+  try {
+    const response = await fetch("/api/piano");
+    if (!response.ok) throw new Error("No se pudo actualizar el transporte MIDI.");
+    syncPianoControls(await response.json());
+  } catch (error) {
+    document.getElementById("pianoError").textContent = error.message;
+  } finally {
+    pianoPolling = false;
+  }
+}, 200);

@@ -87,6 +87,28 @@ body {
   white-space: nowrap;
 }
 
+.piano-commands {
+  position: fixed;
+  bottom: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  width: min(94vw, 760px);
+  padding: 0.75rem;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+}
+
+.piano-commands input[type="range"] {
+  width: 100%;
+  margin-top: 0.5rem;
+}
+
+#pianoSpeed {
+  width: 4.5rem;
+}
+
 .gallery-modal-content {
   height: 50vh;
   min-height: 360px;
