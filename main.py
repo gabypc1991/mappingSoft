@@ -428,9 +428,9 @@ class VideoMapper:
 
         try:
 
-            from screeninfo import get_monitors
+            get_monitors = __import__("screeninfo").get_monitors
 
-        except ImportError:
+        except (ImportError, AttributeError):
 
             return []
 
