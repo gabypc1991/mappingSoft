@@ -31,6 +31,9 @@ ANIMATED_IMAGE_EXTENSIONS = (
     ".gif",
 )
 
+AUTO_START_WEB_SERVER_ON_STARTUP = True
+AUTO_TAKE_WEB_CONTROL_ON_STARTUP = False
+
 
 def configure_windows_dpi_awareness():
 
@@ -377,9 +380,25 @@ class VideoMapper:
             )
         )
 
+        self.bootstrap_startup_web_server()
+
+    def bootstrap_startup_web_server(self):
+
+        if not AUTO_START_WEB_SERVER_ON_STARTUP:
+            return
+
         self.start_web_server(
             notify=False
         )
+
+        if (
+            AUTO_TAKE_WEB_CONTROL_ON_STARTUP
+            and len(self.available_screens) <= 1
+        ):
+            self.root.after(
+                0,
+                self.enter_web_control
+            )
 
     # =========================================================
     # PANTALLAS

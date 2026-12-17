@@ -9,6 +9,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 import numpy as np
+import main
 
 from piano.midi_engine import MidiEngine
 from piano.midi_manager import MidiFormatError, load_midi_file
@@ -420,6 +421,40 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         VideoMapper.assign_piano_surface(mapper, scene, 0, "piano_anticipation")
         self.assertEqual(scene.faces[0].content_source, "piano_anticipation")
         self.assertIsNone(scene.faces[1].content_source)
+
+    def test_startup_web_server_starts_silently_on_single_screen(self):
+        mapper = VideoMapper.__new__(VideoMapper)
+        mapper.available_screens = [{"name": "Pantalla 1"}]
+        server_calls = []
+        after_calls = []
+        mapper.start_web_server = lambda notify=True: server_calls.append(notify)
+        mapper.enter_web_control = lambda: None
+        mapper.root = SimpleNamespace(
+            after=lambda delay, callback: after_calls.append((delay, callback))
+        )
+        with patch.object(main, "AUTO_START_WEB_SERVER_ON_STARTUP", True), patch.object(
+            main, "AUTO_TAKE_WEB_CONTROL_ON_STARTUP", False
+        ):
+            VideoMapper.bootstrap_startup_web_server(mapper)
+        self.assertEqual(server_calls, [False])
+        self.assertEqual(after_calls, [])
+
+    def test_startup_web_control_can_be_scheduled_with_flag(self):
+        mapper = VideoMapper.__new__(VideoMapper)
+        mapper.available_screens = [{"name": "Pantalla 1"}]
+        server_calls = []
+        after_calls = []
+        mapper.start_web_server = lambda notify=True: server_calls.append(notify)
+        mapper.enter_web_control = lambda: None
+        mapper.root = SimpleNamespace(
+            after=lambda delay, callback: after_calls.append((delay, callback))
+        )
+        with patch.object(main, "AUTO_START_WEB_SERVER_ON_STARTUP", True), patch.object(
+            main, "AUTO_TAKE_WEB_CONTROL_ON_STARTUP", True
+        ):
+            VideoMapper.bootstrap_startup_web_server(mapper)
+        self.assertEqual(server_calls, [False])
+        self.assertEqual(after_calls, [(0, mapper.enter_web_control)])
 
     def test_existing_mapping_project_without_piano_fields_still_loads(self):
         with tempfile.TemporaryDirectory() as directory:
