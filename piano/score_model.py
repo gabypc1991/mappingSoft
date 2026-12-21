@@ -4,10 +4,11 @@ import uuid
 from piano.midi_manager import MidiNote
 
 
-SYSTEMS_PER_PAGE = 6
+SYSTEMS_PER_PAGE = 5
 MEASURES_PER_SYSTEM = 4
 DEFAULT_TIME_SIGNATURE = (4, 4)
 DEFAULT_TEMPO = 120
+CLEF_OPTIONS = ("sol", "fa", "do")
 
 NOTE_TYPES = (
     ("whole", "Redonda", 4.0, False),
@@ -36,6 +37,18 @@ NOTE_TYPE_MAP = {
     for key, label, beats, is_rest in NOTE_TYPES
 }
 
+_CLEF_ANCHOR_PITCH = {
+    "sol": 64,
+    "fa": 43,
+    "do": 60
+}
+
+_NATURAL_PITCHES = tuple(
+    pitch for pitch in range(128)
+    if pitch % 12 in (0, 2, 4, 5, 7, 9, 11)
+)
+_NATURAL_INDEX = {pitch: index for index, pitch in enumerate(_NATURAL_PITCHES)}
+
 
 def _bounded_int(value, default, minimum, maximum):
     try:
@@ -50,8 +63,36 @@ def beats_per_measure(time_signature):
     return numerator * (4.0 / denominator)
 
 
-def beats_per_page(time_signature):
-    return beats_per_measure(time_signature) * MEASURES_PER_SYSTEM * SYSTEMS_PER_PAGE
+def systems_per_page(score=None):
+    source = score if isinstance(score, dict) else {}
+    return _bounded_int(source.get("systems_per_page"), SYSTEMS_PER_PAGE, 1, 8)
+
+
+def beats_per_page(time_signature, systems=None):
+    systems_count = _bounded_int(
+        systems,
+        SYSTEMS_PER_PAGE,
+        1,
+        8
+    )
+    return beats_per_measure(time_signature) * MEASURES_PER_SYSTEM * systems_count
+
+
+def _steps_from_pitch(base_pitch, pitch):
+    base = _NATURAL_INDEX.get(base_pitch, _NATURAL_INDEX[60])
+    closest = min(_NATURAL_PITCHES, key=lambda value: abs(value - pitch))
+    return _NATURAL_INDEX[closest] - base
+
+
+def _auto_stem_down(staff, pitch, upper_clef="sol", lower_clef="fa"):
+    if pitch is None:
+        return False
+    if staff == "bass":
+        anchor = _CLEF_ANCHOR_PITCH.get(lower_clef, _CLEF_ANCHOR_PITCH["fa"])
+    else:
+        anchor = _CLEF_ANCHOR_PITCH.get(upper_clef, _CLEF_ANCHOR_PITCH["sol"])
+    steps = _steps_from_pitch(anchor, int(pitch))
+    return steps >= 4
 
 
 def default_score(name=None):
@@ -63,7 +104,11 @@ def default_score(name=None):
         "name": label,
         "tempo": DEFAULT_TEMPO,
         "time_signature": list(DEFAULT_TIME_SIGNATURE),
+        "systems_per_page": SYSTEMS_PER_PAGE,
+        "page_count": 1,
         "key_signature": "C",
+        "upper_clef": "sol",
+        "lower_clef": "fa",
         "events": []
     }
 
@@ -91,8 +136,18 @@ def sanitize_score(data, index=0):
     score["name"] = str(source.get("name", score["name"])).strip() or score["name"]
     score["tempo"] = _bounded_int(source.get("tempo"), DEFAULT_TEMPO, 20, 280)
     score["time_signature"] = _sanitize_time_signature(source.get("time_signature"))
+    score["systems_per_page"] = systems_per_page(source)
+    score["page_count"] = _bounded_int(source.get("page_count", source.get("pages", 1)), 1, 1, 1000)
     key_signature = source.get("key_signature", "C")
     score["key_signature"] = str(key_signature).strip().upper() or "C"
+    upper_clef = str(source.get("upper_clef", score["upper_clef"])).strip().lower()
+    lower_clef = str(source.get("lower_clef", score["lower_clef"])).strip().lower()
+    if upper_clef not in CLEF_OPTIONS:
+        upper_clef = "sol"
+    if lower_clef not in CLEF_OPTIONS:
+        lower_clef = "fa"
+    score["upper_clef"] = upper_clef
+    score["lower_clef"] = lower_clef
 
     events = []
     raw_events = source.get("events", [])
@@ -119,16 +174,27 @@ def sanitize_score(data, index=0):
             if staff not in ("treble", "bass"):
                 staff = "treble"
             pitch = raw.get("pitch")
+            stem_down = raw.get("stem_down")
             if note_info["is_rest"]:
                 pitch = None
+                stem_down = None
             else:
                 pitch = _bounded_int(pitch, 60, 0, 127)
+                if isinstance(stem_down, bool):
+                    stem_down = stem_down
+                else:
+                    stem_down = _auto_stem_down(
+                        staff,
+                        pitch,
+                        upper_clef=score["upper_clef"],
+                        lower_clef=score["lower_clef"]
+                    )
             page = _bounded_int(raw.get("page", 0), 0, 0, 999)
             velocity = _bounded_int(raw.get("velocity", 84), 84, 1, 127)
             event_id = raw.get("id")
             if not isinstance(event_id, str) or not event_id.strip():
                 event_id = f"{score['id']}-{event_index + 1}"
-            events.append({
+            event = {
                 "id": event_id,
                 "page": page,
                 "start_beat": round(start_beat, 4),
@@ -137,9 +203,16 @@ def sanitize_score(data, index=0):
                 "staff": staff,
                 "pitch": pitch,
                 "velocity": velocity
-            })
+            }
+            if stem_down is not None:
+                event["stem_down"] = bool(stem_down)
+            events.append(event)
     events.sort(key=lambda item: (item["page"], item["start_beat"], item["id"]))
     score["events"] = events
+    event_page_count = 1
+    if events:
+        event_page_count = max(1, max(event.get("page", 0) for event in events) + 1)
+    score["page_count"] = max(score["page_count"], event_page_count)
     return score
 
 
@@ -161,9 +234,9 @@ def sanitize_scores(data):
 
 def score_summary(score):
     events = score.get("events", [])
-    pages = 1
+    pages = _bounded_int(score.get("page_count"), 1, 1, 1000)
     if events:
-        pages = max(1, max(event.get("page", 0) for event in events) + 1)
+        pages = max(pages, max(event.get("page", 0) for event in events) + 1)
     return {
         "id": score["id"],
         "name": score["name"],
@@ -178,7 +251,7 @@ def score_to_notes(score):
     tempo = max(20, min(280, int(score.get("tempo", DEFAULT_TEMPO))))
     seconds_per_beat = 60.0 / tempo
     signature = _sanitize_time_signature(score.get("time_signature"))
-    page_span = beats_per_page(signature)
+    page_span = beats_per_page(signature, systems_per_page(score))
     notes = []
     for event in score.get("events", []):
         info = NOTE_TYPE_MAP.get(event.get("note_type"))

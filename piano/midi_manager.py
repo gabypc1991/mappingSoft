@@ -43,6 +43,7 @@ class MidiFile:
     notes: tuple
     chords: tuple
     tracks: tuple
+    tempo_map: tuple
 
 
 def _read_vlq(data, offset, limit):
@@ -215,6 +216,7 @@ def load_midi_file(path):
 
         def seconds_at(tick):
             return tick * seconds_per_tick
+        tempo_map = ((0.0, 0.0, 120.0),)
     else:
         tempo_changes = sorted(
             enumerate(tempo_changes),
@@ -244,6 +246,14 @@ def load_midi_file(path):
             tempo_index = min(index, len(normalized_tempos) - 1)
             active = normalized_tempos[tempo_index][1]
             return base_seconds + (tick - base_tick) * active / (division * 1_000_000)
+        tempo_map = tuple(
+            (
+                float(tick_seconds[index]),
+                float(change_tick) / float(division),
+                60_000_000.0 / float(max(1, tempo_microseconds))
+            )
+            for index, (change_tick, tempo_microseconds) in enumerate(normalized_tempos)
+        )
 
     active_notes = defaultdict(deque)
     raw_notes = []
@@ -322,5 +332,6 @@ def load_midi_file(path):
         duration=max((seconds_at(end_tick), max((note.end for note in notes), default=0.0))),
         notes=notes,
         chords=chords,
-        tracks=tracks
+        tracks=tracks,
+        tempo_map=tempo_map
     )

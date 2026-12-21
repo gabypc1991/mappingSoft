@@ -19,8 +19,30 @@ def note_name(pitch, notation="C"):
     return f"{names[pitch % 12]}{pitch // 12 - 1}"
 
 
+def _global_width_multiplier(settings, pitch):
+    offset_key = (
+        "black_key_width_offset_percent"
+        if pitch % 12 in BLACK_NOTES
+        else "white_key_width_offset_percent"
+    )
+    try:
+        offset = float(getattr(settings, offset_key, 0.0))
+    except (TypeError, ValueError):
+        offset = 0.0
+    offset = max(-50.0, min(50.0, offset))
+    return 1.0 + (offset / 100.0)
+
+
+def _individual_width_ratio(settings, pitch):
+    try:
+        ratio = float(settings.key_widths.get(str(pitch), 1.0))
+    except (TypeError, ValueError):
+        ratio = 1.0
+    return max(0.5, min(1.5, ratio))
+
+
 def _width_ratio(settings, pitch):
-    return float(settings.key_widths.get(str(pitch), 1.0))
+    return _individual_width_ratio(settings, pitch) * _global_width_multiplier(settings, pitch)
 
 
 def hand_for_pitch(settings, pitch):
@@ -47,42 +69,105 @@ def keyboard_upcoming_seconds(settings):
     return anticipation_window_seconds(settings) * (1.0 - trigger_ratio)
 
 
-def render_keyboard(width, height, notes, now, settings, selected_tracks=None, show_keys=True):
-    width = max(2, int(width))
-    height = max(2, int(height))
-    image = np.zeros((height, width, 3), dtype=np.uint8)
+def _keyboard_layout(width, settings):
     low = settings.keyboard_min_pitch
     high = settings.keyboard_max_pitch
     pitches = list(range(low, high + 1))
     white_pitches = [pitch for pitch in pitches if pitch % 12 not in BLACK_NOTES]
-    black_weights = {
-        pitch: 0.62 * _width_ratio(settings, pitch)
+
+    reference_black_weights = {
+        pitch: 0.62
         for pitch in pitches
         if pitch % 12 in BLACK_NOTES
     }
-    white_weights = []
+    dynamic_black_weights = {
+        pitch: 0.62 * _global_width_multiplier(settings, pitch)
+        for pitch in pitches
+        if pitch % 12 in BLACK_NOTES
+    }
+
+    reference_white_weights = []
+    dynamic_white_widths = []
     for pitch in white_pitches:
-        weight = _width_ratio(settings, pitch)
-        if pitch - 1 in black_weights:
-            weight += black_weights[pitch - 1] / 2
-        if pitch + 1 in black_weights:
-            weight += black_weights[pitch + 1] / 2
-        white_weights.append(weight)
-    total_width = sum(white_weights) or 1.0
+        reference_weight = 1.0
+        if pitch - 1 in reference_black_weights:
+            reference_weight += reference_black_weights[pitch - 1] / 2
+        if pitch + 1 in reference_black_weights:
+            reference_weight += reference_black_weights[pitch + 1] / 2
+        reference_white_weights.append(reference_weight)
+
+        dynamic_weight = 1.0
+        if pitch - 1 in dynamic_black_weights:
+            dynamic_weight += dynamic_black_weights[pitch - 1] / 2
+        if pitch + 1 in dynamic_black_weights:
+            dynamic_weight += dynamic_black_weights[pitch + 1] / 2
+        dynamic_weight *= _width_ratio(settings, pitch)
+        dynamic_white_widths.append(dynamic_weight)
+
+    reference_total_width = sum(reference_white_weights) or 1.0
+    width_per_weight = width / reference_total_width
+    white_pixel_widths = [
+        max(1.0, width_per_weight * weight)
+        for weight in dynamic_white_widths
+    ]
+
     white_boundaries = [0]
     accumulated = 0.0
-    for white_weight in white_weights:
-        accumulated += white_weight
-        white_boundaries.append(int(round(width * accumulated / total_width)))
+    for white_width in white_pixel_widths:
+        accumulated += white_width
+        white_boundaries.append(int(round(accumulated)))
 
+    white_base_positions = {}
+    white_width_by_pitch = dict(zip(white_pitches, white_pixel_widths))
     white_positions = {}
-    white_weight_by_pitch = dict(zip(white_pitches, white_weights))
     for index, pitch in enumerate(white_pitches):
-        white_positions[pitch] = (white_boundaries[index], white_boundaries[index + 1])
+        x0 = white_boundaries[index]
+        x1_exclusive = white_boundaries[index + 1]
+        white_base_positions[pitch] = (x0, x1_exclusive)
+        white_positions[pitch] = (x0, max(x0, x1_exclusive - 1))
+
+    return {
+        "pitches": pitches,
+        "white_pitches": white_pitches,
+        "white_base_positions": white_base_positions,
+        "white_width_by_pitch": white_width_by_pitch,
+        "white_positions": white_positions,
+        "width_per_weight": width_per_weight
+    }
+
+
+def render_keyboard(
+    width,
+    height,
+    notes,
+    now,
+    settings,
+    selected_tracks=None,
+    show_keys=True,
+    highlight_pitches=None
+):
+    width = max(2, int(width))
+    height = max(2, int(height))
+    image = np.zeros((height, width, 3), dtype=np.uint8)
+    layout = _keyboard_layout(width, settings)
+    pitches = layout["pitches"]
+    white_pitches = layout["white_pitches"]
+    white_base_positions = layout["white_base_positions"]
+    white_width_by_pitch = layout["white_width_by_pitch"]
+    white_positions = layout["white_positions"]
+    width_per_weight = layout["width_per_weight"]
+    low = settings.keyboard_min_pitch
+    high = settings.keyboard_max_pitch
 
     active = set()
-    upcoming = set()
+    upcoming_progress = {}
+    highlighted = {
+        int(pitch)
+        for pitch in (highlight_pitches or ())
+        if isinstance(pitch, (int, float)) and int(pitch) == pitch
+    }
     upcoming_seconds = keyboard_upcoming_seconds(settings)
+    progressive_fill = bool(getattr(settings, "keyboard_progressive_upcoming_fill", True))
     for note in notes:
         if selected_tracks is not None and note.track not in selected_tracks:
             continue
@@ -91,76 +176,211 @@ def render_keyboard(width, height, notes, now, settings, selected_tracks=None, s
         if note.start <= now < note.end:
             active.add(note.pitch)
         elif now < note.start <= now + upcoming_seconds:
-            upcoming.add(note.pitch)
+            if progressive_fill:
+                progress = 1.0 - ((note.start - now) / upcoming_seconds)
+                progress = max(0.0, min(1.0, progress))
+            else:
+                progress = 1.0
+            previous = upcoming_progress.get(note.pitch, 0.0)
+            if progress > previous:
+                upcoming_progress[note.pitch] = progress
 
     border = (85, 85, 85)
+    highlight_color = (255, 255, 0)
+    highlight_fill_alpha = 0.45
 
-    def note_fill(pitch, default):
+    def note_active_fill(pitch, default):
         if pitch in active:
             return hand_state_color(settings, hand_for_pitch(settings, pitch), "active")
-        if pitch in upcoming:
-            return hand_state_color(settings, hand_for_pitch(settings, pitch), "upcoming")
         return default
+
+    def note_upcoming_fill(pitch):
+        progress = upcoming_progress.get(pitch)
+        if progress is None or pitch in active:
+            return None, 0.0
+        return hand_state_color(settings, hand_for_pitch(settings, pitch), "upcoming"), progress
+
+    def draw_highlight(x0, y0, x1, y1):
+        if x1 <= x0 or y1 <= y0:
+            return
+        region = image[y0:y1 + 1, x0:x1 + 1]
+        tint = np.full_like(region, highlight_color)
+        cv2.addWeighted(
+            tint,
+            highlight_fill_alpha,
+            region,
+            1.0 - highlight_fill_alpha,
+            0.0,
+            dst=region
+        )
+        cv2.rectangle(image, (x0, y0), (x1, y1), highlight_color, 2)
+        if x1 - x0 >= 4 and y1 - y0 >= 4:
+            cv2.rectangle(image, (x0 + 1, y0 + 1), (x1 - 1, y1 - 1), highlight_color, 1)
 
     for pitch in white_pitches:
         x0, x1 = white_positions[pitch]
-        fill = note_fill(pitch, (240, 240, 240) if show_keys else (0, 0, 0))
-        cv2.rectangle(image, (x0, 0), (max(x0, x1 - 1), height - 1), fill, -1)
+        if x1 < 0 or x0 > width - 1:
+            continue
+        draw_x0 = min(width - 1, max(0, x0))
+        draw_x1 = max(draw_x0, min(width - 1, x1))
+        fill = note_active_fill(pitch, (240, 240, 240) if show_keys else (0, 0, 0))
+        cv2.rectangle(image, (draw_x0, 0), (draw_x1, height - 1), fill, -1)
+        upcoming_fill, progress = note_upcoming_fill(pitch)
+        if upcoming_fill is not None:
+            fill_height = max(1, int(round(height * progress)))
+            fill_height = min(height, fill_height)
+            cv2.rectangle(image, (draw_x0, 0), (draw_x1, fill_height - 1), upcoming_fill, -1)
         if show_keys:
-            cv2.rectangle(image, (x0, 0), (max(x0, x1 - 1), height - 1), border, 1)
-        if show_keys and settings.show_note_names and x1 - x0 >= 18:
+            cv2.rectangle(image, (draw_x0, 0), (draw_x1, height - 1), border, 1)
+            if pitch in highlighted:
+                draw_highlight(draw_x0, 0, draw_x1, height - 1)
+        if show_keys and settings.show_note_names and draw_x1 - draw_x0 + 1 >= 18:
             label = note_name(pitch, settings.note_notation)
             cv2.putText(
-                image, label, (x0 + 2, height - 9),
+                image, label, (draw_x0 + 2, height - 9),
                 cv2.FONT_HERSHEY_SIMPLEX, max(0.25, min(0.45, height / 420)),
                 (25, 25, 25), 1, cv2.LINE_AA
             )
-        if show_keys and settings.show_midi_numbers and x1 - x0 >= 30:
+        if show_keys and settings.show_midi_numbers and draw_x1 - draw_x0 + 1 >= 30:
             cv2.putText(
-                image, str(pitch), (x0 + 2, 14),
+                image, str(pitch), (draw_x0 + 2, 14),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.32, (70, 70, 70), 1, cv2.LINE_AA
             )
 
     for pitch in pitches:
         if pitch % 12 not in BLACK_NOTES:
             continue
-        previous_white = white_positions.get(pitch - 1)
-        next_white = white_positions.get(pitch + 1)
+        previous_white = white_base_positions.get(pitch - 1)
+        next_white = white_base_positions.get(pitch + 1)
         if previous_white and next_white:
-            center = (previous_white[1] + next_white[0]) // 2
+            center = (previous_white[1] + next_white[0]) / 2.0
             average_white_width = (
-                white_weight_by_pitch[pitch - 1]
-                + white_weight_by_pitch[pitch + 1]
-            ) / 2
+                white_width_by_pitch[pitch - 1]
+                + white_width_by_pitch[pitch + 1]
+            ) / 2.0
         elif previous_white or next_white:
             neighbor = previous_white or next_white
-            center = (neighbor[0] + neighbor[1]) // 2
-            average_white_width = white_weight_by_pitch[
+            center = (neighbor[0] + neighbor[1]) / 2.0
+            average_white_width = white_width_by_pitch[
                 pitch - 1 if previous_white else pitch + 1
             ]
         else:
-            center = width // 2
-            average_white_width = total_width
-        key_width = max(
-            2,
-            int(
-                width
-                * 0.62
-                * _width_ratio(settings, pitch)
-                * average_white_width
-                / total_width
-            )
-        )
-        x0 = max(0, center - key_width // 2)
-        x1 = min(width - 1, x0 + key_width - 1)
-        fill = note_fill(pitch, (20, 20, 20) if show_keys else (0, 0, 0))
-        cv2.rectangle(image, (x0, 0), (x1, int(height * 0.62)), fill, -1)
+            center = width / 2.0
+            average_white_width = width_per_weight
+
+        base_key_width = max(2, int(round(0.62 * average_white_width)))
+        key_width = max(2, int(round(base_key_width * _width_ratio(settings, pitch))))
+        x0 = int(round(center - (base_key_width / 2.0)))
+        x1 = x0 + key_width - 1
+        if x1 < 0 or x0 > width - 1:
+            continue
+        draw_x0 = min(width - 1, max(0, x0))
+        draw_x1 = max(draw_x0, min(width - 1, x1))
+        key_height = int(height * 0.62)
+        fill = note_active_fill(pitch, (20, 20, 20) if show_keys else (0, 0, 0))
+        cv2.rectangle(image, (draw_x0, 0), (draw_x1, key_height), fill, -1)
+        upcoming_fill, progress = note_upcoming_fill(pitch)
+        if upcoming_fill is not None:
+            fill_height = max(1, int(round((key_height + 1) * progress)))
+            fill_height = min(key_height + 1, fill_height)
+            cv2.rectangle(image, (draw_x0, 0), (draw_x1, fill_height - 1), upcoming_fill, -1)
         if show_keys:
-            cv2.rectangle(image, (x0, 0), (x1, int(height * 0.62)), border, 1)
-        if show_keys and settings.show_note_names and key_width >= 24 and height >= 80:
+            cv2.rectangle(image, (draw_x0, 0), (draw_x1, key_height), border, 1)
+            if pitch in highlighted:
+                draw_highlight(draw_x0, 0, draw_x1, key_height)
+        if show_keys and settings.show_note_names and draw_x1 - draw_x0 + 1 >= 24 and height >= 80:
             cv2.putText(
                 image, note_name(pitch, settings.note_notation),
-                (x0 + 1, int(height * 0.58)),
+                (draw_x0 + 1, int(height * 0.58)),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.25, (245, 245, 245), 1, cv2.LINE_AA
             )
+    return image
+
+
+def render_keyboard_start_delay(width, height, settings, lit_pitches):
+    width = max(2, int(width))
+    height = max(2, int(height))
+    image = np.zeros((height, width, 3), dtype=np.uint8)
+    layout = _keyboard_layout(width, settings)
+    pitches = layout["pitches"]
+    white_pitches = layout["white_pitches"]
+    white_base_positions = layout["white_base_positions"]
+    white_width_by_pitch = layout["white_width_by_pitch"]
+    white_positions = layout["white_positions"]
+    width_per_weight = layout["width_per_weight"]
+    low = settings.keyboard_min_pitch
+    high = settings.keyboard_max_pitch
+    if isinstance(lit_pitches, dict):
+        source_lit = lit_pitches.get("lit", ())
+        source_initial = lit_pitches.get("initial", ())
+    else:
+        source_lit = lit_pitches or ()
+        source_initial = ()
+    lit = {
+        int(pitch)
+        for pitch in source_lit
+        if isinstance(pitch, (int, float))
+        and int(pitch) == pitch
+        and low <= int(pitch) <= high
+    }
+    initial_start_pitches = {
+        int(pitch)
+        for pitch in source_initial
+        if isinstance(pitch, (int, float))
+        and int(pitch) == pitch
+        and low <= int(pitch) <= high
+    }
+
+    def darken(color, factor=0.72):
+        return tuple(max(0, min(255, int(round(channel * factor)))) for channel in color)
+
+    def key_fill(pitch):
+        if pitch in lit:
+            hand = hand_for_pitch(settings, pitch)
+            color = hand_state_color(settings, hand, "upcoming")
+            if pitch in initial_start_pitches:
+                return darken(color)
+            return color
+        return (0, 0, 0)
+
+    for pitch in white_pitches:
+        x0, x1 = white_positions[pitch]
+        if x1 < 0 or x0 > width - 1:
+            continue
+        draw_x0 = min(width - 1, max(0, x0))
+        draw_x1 = max(draw_x0, min(width - 1, x1))
+        cv2.rectangle(image, (draw_x0, 0), (draw_x1, height - 1), key_fill(pitch), -1)
+
+    for pitch in pitches:
+        if pitch % 12 not in BLACK_NOTES:
+            continue
+        previous_white = white_base_positions.get(pitch - 1)
+        next_white = white_base_positions.get(pitch + 1)
+        if previous_white and next_white:
+            center = (previous_white[1] + next_white[0]) / 2.0
+            average_white_width = (
+                white_width_by_pitch[pitch - 1]
+                + white_width_by_pitch[pitch + 1]
+            ) / 2.0
+        elif previous_white or next_white:
+            neighbor = previous_white or next_white
+            center = (neighbor[0] + neighbor[1]) / 2.0
+            average_white_width = white_width_by_pitch[
+                pitch - 1 if previous_white else pitch + 1
+            ]
+        else:
+            center = width / 2.0
+            average_white_width = width_per_weight
+
+        base_key_width = max(2, int(round(0.62 * average_white_width)))
+        key_width = max(2, int(round(base_key_width * _width_ratio(settings, pitch))))
+        x0 = int(round(center - (base_key_width / 2.0)))
+        x1 = x0 + key_width - 1
+        if x1 < 0 or x0 > width - 1:
+            continue
+        draw_x0 = min(width - 1, max(0, x0))
+        draw_x1 = max(draw_x0, min(width - 1, x1))
+        key_height = int(height * 0.62)
+        cv2.rectangle(image, (draw_x0, 0), (draw_x1, key_height), key_fill(pitch), -1)
+
     return image

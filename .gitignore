@@ -219,3 +219,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Android (app-mapping)
+app-mapping/.gradle/
+app-mapping/local.properties

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">App Mapping</string>
+    <string name="screen_title">Dispositivos MappingSoft</string>
+    <string name="screen_subtitle">Escanea la red local y abre el panel web del dispositivo.</string>
+    <string name="port_info">Puerto estándar: 5000</string>
+    <string name="scan_button">Escanear</string>
+    <string name="status_idle">Listo para escanear.</string>
+    <string name="status_scanning">Escaneando red local en puerto %1$d…</string>
+    <string name="status_no_devices">No se encontraron dispositivos con endpoint /api/ping en el puerto %1$d.</string>
+    <string name="status_found_devices">Dispositivos encontrados: %1$d</string>
+    <string name="status_scan_error">Error al escanear: %1$s</string>
+    <string name="browser_not_available">No hay navegador disponible para abrir el panel.</string>
+    <string name="unknown_error">Error desconocido</string>
+</resources>

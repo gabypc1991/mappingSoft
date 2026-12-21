@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GIF Mapper Web</title>
+  <title>MappingSoft - Panel web</title>
   <link
     href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
     rel="stylesheet"
@@ -13,60 +13,221 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
 </head>
 <body>
-  <header class="top-shell py-2 px-2 px-md-3">
-    <div class="d-flex flex-wrap gap-2 align-items-center">
-      <button class="btn btn-success btn-sm toolbar-btn" onclick="newScene()">+ Escena</button>
-      <select id="sceneSelect" class="form-select form-select-sm w-auto" onchange="selectScene()"></select>
-      <button class="btn btn-outline-danger btn-sm toolbar-btn" onclick="deleteScene()">Eliminar</button>
+  <div id="appBanner" class="app-banner" hidden role="status" aria-live="polite">
+    <div id="appBannerText" class="app-banner-text"></div>
+    <button type="button" class="app-banner-close" onclick="hideBanner()" aria-label="Cerrar notificación">×</button>
+  </div>
 
-      <select id="screenSelect" class="form-select form-select-sm w-auto" onchange="assignScreen()"></select>
-      <select id="orientationSelect" class="form-select form-select-sm w-auto" onchange="assignOrientation()">
-        <option value="horizontal">Horizontal</option>
-        <option value="vertical">Vertical</option>
-        <option value="horizontal_inverted">Horizontal invertida</option>
-        <option value="vertical_inverted">Vertical invertida</option>
-      </select>
-      <button class="btn btn-outline-info btn-sm toolbar-btn" onclick="rescaleScene()">Reescalar</button>
-      <button class="btn btn-info btn-sm toolbar-btn" onclick="openGallery('add')">+ Cara</button>
-      <button class="btn btn-outline-info btn-sm toolbar-btn" onclick="openGallery('add', 'circle')">+ Círculo</button>
+  <button
+    id="sidePanelToggle"
+    class="side-panel-toggle"
+    type="button"
+    aria-expanded="true"
+    aria-controls="sideShell"
+    onclick="toggleSidebar()"
+  >☰ Panel</button>
 
-      <button class="btn btn-warning btn-sm toolbar-btn" onclick="executeAll()">Ejecutar</button>
-      <button class="btn btn-secondary btn-sm toolbar-btn" onclick="exitExecution()">Salir ejecucion</button>
+  <div class="app-shell">
+    <aside id="sideShell" class="side-shell p-3">
+      <div class="side-header mb-3">
+        <div class="fw-semibold">MappingSoft - Panel web</div>
+        <span id="status" class="badge text-bg-dark">Estado</span>
+      </div>
+      <div id="sideGroup-project" class="side-group">
+        <button
+          type="button"
+          class="side-group-toggle"
+          aria-expanded="true"
+          aria-controls="sideGroupBody-project"
+          onclick="toggleSideGroup('project')"
+        >Proyecto</button>
+        <div id="sideGroupBody-project" class="side-group-body">
+          <span id="projectTag" class="badge text-bg-info w-100 text-start">Proyecto</span>
+          <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="openProjectsModal()">Proyectos 📁</button>
+          <button class="btn btn-warning btn-sm toolbar-btn w-100" onclick="executeAll()">Iniciar ▶️</button>
+          <button class="btn btn-secondary btn-sm toolbar-btn w-100" onclick="exitExecution()">Detener ⏹️</button>
+        </div>
+      </div>
+      <div id="sideGroup-midi" class="side-group">
+        <button
+          type="button"
+          class="side-group-toggle"
+          aria-expanded="true"
+          aria-controls="sideGroupBody-midi"
+          onclick="toggleSideGroup('midi')"
+        >MIDI</button>
+        <div id="sideGroupBody-midi" class="side-group-body">
+          <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="openMidiLibrary()">Biblioteca 🎶</button>
+          <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="openScoreLibrary()">Partituras 🎼</button>
+        </div>
+      </div>
+      <div id="sideGroup-control" class="side-group collapsed">
+        <button
+          type="button"
+          class="side-group-toggle"
+          aria-expanded="false"
+          aria-controls="sideGroupBody-control"
+          onclick="toggleSideGroup('control')"
+        >Control</button>
+        <div id="sideGroupBody-control" class="side-group-body" hidden>
+          <div id="sideSubgroup-controlweb" class="side-subgroup">
+            <button
+              type="button"
+              class="side-subgroup-toggle"
+              aria-expanded="true"
+              aria-controls="sideSubgroupBody-controlweb"
+              onclick="toggleSideSubgroup('controlweb')"
+            >Control web</button>
+            <div id="sideSubgroupBody-controlweb" class="side-subgroup-body">
+              <button class="btn btn-primary btn-sm toolbar-btn w-100" onclick="takeControl()">Tomar control</button>
+              <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="releaseControl()">Soltar control</button>
+              <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="openPianoSettings()">Ajustes Piano</button>
+            </div>
+          </div>
+          <div id="sideSubgroup-scene" class="side-subgroup collapsed">
+            <button
+              type="button"
+              class="side-subgroup-toggle"
+              aria-expanded="false"
+              aria-controls="sideSubgroupBody-scene"
+              onclick="toggleSideSubgroup('scene')"
+            >Escena</button>
+            <div id="sideSubgroupBody-scene" class="side-subgroup-body" hidden>
+              <button class="btn btn-success btn-sm toolbar-btn w-100" onclick="newScene()">+ Escena</button>
+              <select id="sceneSelect" class="form-select form-select-sm" onchange="selectScene()"></select>
+              <button class="btn btn-outline-danger btn-sm toolbar-btn w-100" onclick="deleteScene()">Eliminar escena</button>
+              <select id="screenSelect" class="form-select form-select-sm" onchange="assignScreen()"></select>
+              <select id="orientationSelect" class="form-select form-select-sm" onchange="assignOrientation()">
+                <option value="horizontal">Horizontal</option>
+                <option value="vertical">Vertical</option>
+                <option value="horizontal_inverted">Horizontal invertida</option>
+                <option value="vertical_inverted">Vertical invertida</option>
+              </select>
+              <button class="btn btn-outline-info btn-sm toolbar-btn w-100" onclick="rescaleScene()">Reescalar</button>
+              <button class="btn btn-info btn-sm toolbar-btn w-100" onclick="openGallery('add')">+ Cara</button>
+              <button class="btn btn-outline-info btn-sm toolbar-btn w-100" onclick="openGallery('add', 'circle')">+ Círculo</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="sideGroup-red" class="side-group collapsed">
+        <button
+          type="button"
+          class="side-group-toggle"
+          aria-expanded="false"
+          aria-controls="sideGroupBody-red"
+          onclick="toggleSideGroup('red')"
+        >Red</button>
+        <div id="sideGroupBody-red" class="side-group-body" hidden>
+          <span id="lanUrlTag" class="badge text-bg-secondary w-100 text-start">URL LAN</span>
+          <button class="btn btn-outline-info btn-sm toolbar-btn w-100" onclick="copyLanUrl()">Copiar URL</button>
+          <button class="btn btn-outline-info btn-sm toolbar-btn w-100" onclick="openDevicesModal()">Buscar dispositivos</button>
+        </div>
+      </div>
+    </aside>
 
-      <button class="btn btn-primary btn-sm toolbar-btn" onclick="takeControl()">Tomar control</button>
-      <button class="btn btn-outline-light btn-sm toolbar-btn" onclick="releaseControl()">Soltar control</button>
-      <button class="btn btn-outline-light btn-sm toolbar-btn" onclick="openProjectsModal()">Proyectos</button>
-      <span id="lanUrlTag" class="badge text-bg-secondary">URL LAN</span>
-      <button class="btn btn-outline-info btn-sm toolbar-btn" onclick="copyLanUrl()">Copiar URL</button>
-
-      <span id="projectTag" class="badge text-bg-info">Proyecto</span>
-      <span id="status" class="badge text-bg-dark ms-auto">Estado</span>
-    </div>
-  </header>
-
-  <main class="stage-wrap">
-    <section class="stage">
-      <img id="stream" src="/stream/editor" alt="Preview">
-      <canvas id="overlay"></canvas>
-    </section>
-  </main>
-
-  <section id="pianoCommands" class="piano-commands" hidden aria-label="Comandos MIDI">
-    <div class="d-flex flex-wrap gap-2 align-items-center">
-      <strong>MIDI</strong>
-      <span id="pianoSource" class="badge text-bg-secondary">Sin fuente</span>
-      <button class="btn btn-success btn-sm" onclick="pianoCommand('play')">Play</button>
-      <button class="btn btn-secondary btn-sm" onclick="pianoCommand('pause')">Pausa</button>
-      <button class="btn btn-secondary btn-sm" onclick="pianoCommand('stop')">Detener</button>
-      <button class="btn btn-info btn-sm" onclick="pianoCommand('restart')">Reiniciar</button>
-      <button class="btn btn-outline-light btn-sm" onclick="openScoreLibrary()">Partituras</button>
-      <label>Velocidad <input id="pianoSpeed" type="number" min="0.25" max="2" step="0.05" value="1" onchange="pianoCommand('speed', Number(this.value))"></label>
-      <label><input id="pianoSound" type="checkbox" onchange="pianoCommand('sound', this.checked)"> Sonido</label>
-    </div>
-    <input id="pianoPosition" type="range" min="0" max="1" step="0.01" value="0" aria-label="Posición temporal MIDI">
-    <div id="pianoTime"></div>
-    <div id="pianoError" class="text-warning" role="status"></div>
-  </section>
+    <main class="stage-wrap">
+      <section class="stage">
+        <img id="stream" src="/stream/editor" alt="Preview">
+        <canvas id="overlay"></canvas>
+        <div id="scoreExecutionViewer" class="score-execution-viewer" hidden>
+          <div class="score-exec-toolbar">
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+              <strong>Vista de partitura 🎼</strong>
+              <button class="btn btn-outline-light btn-sm" onclick="previewScorePages(-2)">◀◀</button>
+              <button class="btn btn-outline-light btn-sm" onclick="previewScorePages(2)">▶▶</button>
+              <span id="scoreExecPageInfo" class="badge text-bg-secondary">Páginas -</span>
+            </div>
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+              <div class="score-exec-control-group">
+                <span class="score-exec-control-title">Zoom / posición</span>
+                <div class="score-exec-control-actions">
+                  <button class="btn btn-outline-info btn-sm" onclick="adjustScoreExecZoom(-0.1)">🔍🔽</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="adjustScoreExecZoom(0.1)">🔍🔼</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(0, -24)">⬆️</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(-24, 0)">⬅️</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(24, 0)">➡️</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(0, 24)">⬇️</button>
+                  <button class="btn btn-outline-secondary btn-sm" onclick="resetScoreExecView()">🔄 Vista</button>
+                </div>
+              </div>
+              <div class="score-exec-control-group">
+                <span class="score-exec-control-title">Tamaño símbolos</span>
+                <div class="score-exec-control-actions">
+                  <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(-1)">🎵🔽</button>
+                  <button class="btn btn-outline-secondary btn-sm" onclick="resetScoreSymbolSizeOffset()">🎵🔄</button>
+                  <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(1)">🎵🔼</button>
+                  <button class="btn btn-outline-secondary btn-sm" onclick="pulseScoreSymbolSizeOffset()" title="Pulso de refresco símbolos">🔄</button>
+                  <span id="scoreExecSymbolSizeLabel" class="badge text-bg-secondary">🎵: 0.0%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="score-exec-pages">
+            <canvas id="scoreExecCanvasLeft" class="score-exec-canvas"></canvas>
+            <canvas id="scoreExecCanvasRight" class="score-exec-canvas"></canvas>
+          </div>
+          <div id="scoreExecMessage" class="score-exec-message" role="status"></div>
+        </div>
+      </section>
+      <section class="main-transport-panel">
+        <button
+          type="button"
+          class="main-transport-toggle"
+          id="mainTransportToggle"
+          aria-expanded="true"
+          aria-controls="mainTransportBody"
+          onclick="toggleMainTransport()"
+        >Transporte MIDI</button>
+        <div id="mainTransportBody" class="main-transport-body">
+          <section id="pianoCommands" class="piano-commands" hidden aria-label="Comandos MIDI">
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+              <strong>MIDI</strong>
+              <span id="pianoSource" class="badge text-bg-secondary">Sin fuente</span>
+              <button class="btn btn-success btn-sm" onclick="pianoCommand('play')" title="Play" aria-label="Play">▶️</button>
+              <button class="btn btn-secondary btn-sm" onclick="pianoCommand('pause')" title="Pausa" aria-label="Pausa">⏸️</button>
+              <button class="btn btn-secondary btn-sm" onclick="pianoCommand('stop')" title="Detener" aria-label="Detener">⏹️</button>
+              <button class="btn btn-info btn-sm" onclick="pianoCommand('restart')" title="Reiniciar" aria-label="Reiniciar">⏮️</button>
+              <label>Velocidad <input id="pianoSpeed" type="number" min="0.25" max="2" step="0.05" value="1" onchange="pianoCommand('speed', Number(this.value))"></label>
+              <label><input id="pianoSound" type="checkbox" onchange="pianoCommand('sound', this.checked)"> Sonido</label>
+              <button
+                class="btn btn-outline-light btn-sm"
+                type="button"
+                onclick="openPianoSettingsAtTab('audio')"
+                title="Ajustes de audio"
+                aria-label="Abrir ajustes de audio"
+              >🔊</button>
+              <div class="piano-metronome-group">
+                <span class="piano-metronome-title">Metrónomo</span>
+                <div class="piano-metronome-controls">
+                  <label class="mb-0"><input id="pianoMetronomeEnabled" type="checkbox" onchange="pianoCommand('metronome_enabled', this.checked)"> Activo</label>
+                  <label class="mb-0">Tiempo
+                    <select id="pianoMetronomeSubdivision" class="form-select form-select-sm d-inline-block w-auto" onchange="pianoCommand('metronome_subdivision', this.value)"></select>
+                  </label>
+                </div>
+              </div>
+              <label class="d-inline-flex align-items-center gap-1">
+                <input id="scoreNoteDurationLineToggleTransport" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
+                <span>Duración notas</span>
+              </label>
+              <button class="btn btn-outline-light btn-sm" type="button" onclick="adjustPianoTransportEntryZone(-1)">- Zona</button>
+              <button class="btn btn-outline-secondary btn-sm" type="button" onclick="resetPianoTransportEntryZone()">Reset (4/8)</button>
+              <button class="btn btn-outline-light btn-sm" type="button" onclick="adjustPianoTransportEntryZone(1)">+ Zona</button>
+              <span id="pianoTransportEntryZoneLabel" class="badge text-bg-secondary">Zona teclado: 4/8</span>              
+              <label class="d-inline-flex align-items-center gap-1">
+                <input id="scoreAutoPulseToggle" type="checkbox" onchange="onScoreAutoPulseToggleChange(this.checked)">
+                <span>🔄 Auto</span>
+              </label>
+              <span id="scoreAutoPulseStatus" class="badge text-bg-secondary" hidden>Auto 🔄 en espera</span>
+            </div>
+            <input id="pianoPosition" type="range" min="0" max="1" step="0.01" value="0" aria-label="Posición temporal MIDI">
+            <div id="pianoTime"></div>
+            <div id="pianoError" class="text-warning" role="status"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
 
   <div class="modal fade" id="scoreLibraryModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-centered">
@@ -78,6 +239,7 @@
         <div class="modal-body">
           <div class="mb-2 d-flex gap-2">
             <button class="btn btn-success btn-sm" onclick="createScore()">Crear partitura</button>
+            <button class="btn btn-outline-success btn-sm" onclick="openScoreFromMidiModal()">Partitura MIDI</button>
             <button class="btn btn-outline-info btn-sm" onclick="useSelectedScore()">Usar seleccionada</button>
             <button class="btn btn-outline-light btn-sm" onclick="editSelectedScore()">Editar seleccionada</button>
             <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedScore()">Eliminar</button>
@@ -88,8 +250,36 @@
     </div>
   </div>
 
+  <div class="modal fade" id="scoreFromMidiModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-secondary">
+        <div class="modal-header border-secondary">
+          <h5 class="modal-title">Crear partitura desde MIDI</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body">
+          <div class="small text-light mb-2">
+            Se crearán eventos usando solo las pistas MIDI seleccionadas actualmente.
+          </div>
+          <label for="scoreFromMidiName" class="form-label">Nombre de partitura (opcional)</label>
+          <input
+            id="scoreFromMidiName"
+            class="form-control form-control-sm mb-2"
+            placeholder="Si se deja vacío, usa el nombre del archivo MIDI"
+          >
+          <label for="scoreFromMidiList" class="form-label">Archivo MIDI</label>
+          <select id="scoreFromMidiList" class="form-select form-select-sm" size="10"></select>
+        </div>
+        <div class="modal-footer border-secondary">
+          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
+          <button class="btn btn-success btn-sm" onclick="createScoreFromSelectedMidi()">Crear partitura</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal fade" id="scoreEditorModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-xl modal-dialog-centered">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
       <div class="modal-content bg-dark text-light border-secondary score-editor-modal">
         <div class="modal-header border-secondary">
           <h5 class="modal-title">Editor de partitura</h5>
@@ -111,20 +301,79 @@
                 <option>1</option><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option><option>64</option>
               </select>
             </label>
-            <label class="form-label mb-0">Figura
-              <select id="scoreNoteType" class="form-select form-select-sm"></select>
+            <label class="form-label mb-0">Clave superior
+              <select id="scoreUpperClef" class="form-select form-select-sm"></select>
+            </label>
+            <label class="form-label mb-0">Clave inferior
+              <select id="scoreLowerClef" class="form-select form-select-sm"></select>
             </label>
             <label class="form-label mb-0">Hoja
-              <input id="scorePage" type="number" min="1" class="form-control form-control-sm" value="1">
+              <div class="d-flex gap-1 align-items-center">
+                <input id="scorePage" type="number" min="1" class="form-control form-control-sm" value="1">
+                <button class="btn btn-outline-success btn-sm" type="button" onclick="addScoreEditorPage()" title="Agregar hoja">+</button>
+              </div>
             </label>
             <button class="btn btn-outline-light btn-sm" onclick="applyScoreHeader()">Aplicar</button>
+            <div class="score-exec-control-group">
+              <span class="score-exec-control-title">Tamaño símbolos</span>
+              <div class="score-exec-control-actions">
+                <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(-1)">🎵🔽</button>
+                <button class="btn btn-outline-secondary btn-sm" onclick="resetScoreSymbolSizeOffset()">🎵🔄</button>
+                <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(1)">🎵🔼</button>
+                <button class="btn btn-outline-secondary btn-sm" onclick="pulseScoreSymbolSizeOffset()" title="Pulso de refresco símbolos">🔄</button>
+                <span id="scoreEditorSymbolSizeLabel" class="badge text-bg-secondary">🎵: 0.0%</span>
+              </div>
+            </div>
+            <label class="d-inline-flex align-items-center gap-1">
+              <input id="scoreNoteDurationLineToggleEditor" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
+              <span>Duración notas</span>
+            </label>
           </div>
-          <canvas id="scoreCanvas" class="score-canvas"></canvas>
-          <div class="small text-warning mt-2">Click izquierdo agrega nota/silencio (anclado al tempo). Click derecho elimina el evento más cercano.</div>
+          <div class="score-canvas-wrap">
+            <canvas
+              id="scoreCanvas"
+              class="score-canvas"
+              onclick="onScoreCanvasClick(event)"
+              oncontextmenu="return onScoreCanvasContextMenu(event)"
+            ></canvas>
+            <div id="scoreCanvasEditButtons" class="score-canvas-edit-buttons"></div>
+          </div>
+          <div class="small text-warning mt-2">Usa ✏️ en cada pentagrama para abrir su editor individual (figura/agregar/eliminar).</div>
         </div>
         <div class="modal-footer border-secondary">
           <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
           <button class="btn btn-success btn-sm" onclick="saveScoreEditor()">Guardar partitura</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="scoreStaffEditorModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+      <div class="modal-content bg-dark text-light border-secondary score-editor-modal">
+        <div class="modal-header border-secondary">
+          <h5 id="scoreStaffEditorTitle" class="modal-title">Editor de renglón</h5>
+          <button type="button" class="btn-close btn-close-white" onclick="closeScoreStaffEditor()" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body score-editor-body">
+          <div class="d-flex flex-wrap gap-2 align-items-end mb-2">
+            <span id="scoreStaffEditorInfo" class="badge text-bg-secondary">-</span>
+            <label class="form-label mb-0">Figura
+              <select id="scoreStaffNoteType" class="form-select form-select-sm"></select>
+            </label>
+            <button id="scoreStaffModeAdd" class="btn btn-warning btn-sm" onclick="setScoreStaffEditMode('add')">Agregar</button>
+            <button id="scoreStaffModeDelete" class="btn btn-outline-danger btn-sm" onclick="setScoreStaffEditMode('delete')">Eliminar</button>
+            <button id="scoreStaffModeFlip" class="btn btn-outline-info btn-sm" onclick="setScoreStaffEditMode('flip')">Flip pata</button>
+            <button class="btn btn-outline-secondary btn-sm" onclick="closeScoreStaffEditor()">Cerrar</button>
+          </div>
+          <canvas
+            id="scoreStaffCanvas"
+            class="score-canvas score-staff-canvas"
+            onclick="onScoreStaffCanvasClick(event)"
+            onmousemove="onScoreStaffCanvasMove(event)"
+            oncontextmenu="return onScoreStaffCanvasContextMenu(event)"
+          ></canvas>
+          <div class="small text-warning mt-2">Agregar: click izquierdo. Eliminar: botón Eliminar o click derecho. Flip pata: botón Flip y click en nota.</div>
         </div>
       </div>
     </div>
@@ -166,8 +415,256 @@
         </div>
         <div class="modal-footer border-secondary">
           <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cerrar</button>
+          <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedProject()">Eliminar seleccionado</button>
           <button class="btn btn-outline-info btn-sm" onclick="openSelectedProject()">Abrir</button>
           <button class="btn btn-success btn-sm" onclick="createProject()">Crear nuevo</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="midiLibraryModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-secondary">
+        <div class="modal-header border-secondary">
+          <h5 class="modal-title">Biblioteca</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-2 d-flex gap-2">
+            <input id="midiUploadInput" type="file" accept=".mid,.midi" hidden onchange="uploadMidiFile()">
+            <button class="btn btn-success btn-sm" onclick="document.getElementById('midiUploadInput').click()">Agregar MIDI</button>
+            <button class="btn btn-outline-info btn-sm" onclick="useSelectedMidi()">Usar seleccionado</button>
+            <button class="btn btn-outline-light btn-sm" onclick="renameSelectedMidi()">Renombrar</button>
+            <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedMidi()">Eliminar</button>
+          </div>
+          <div id="midiUploadProgress" class="mb-2" hidden aria-live="polite">
+            <div id="midiUploadProgressText" class="small text-light mb-1">Subiendo archivo...</div>
+            <div class="progress" role="progressbar" aria-label="Progreso de carga MIDI" aria-valuemin="0" aria-valuemax="100">
+              <div id="midiUploadProgressBar" class="progress-bar bg-info text-dark" style="width: 0%" aria-valuenow="0">0%</div>
+            </div>
+          </div>
+          <select id="midiList" class="form-select form-select-sm" size="10"></select>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="pianoSettingsModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-secondary">
+        <div class="modal-header border-secondary">
+          <h5 class="modal-title">Ajustes de Piano</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body piano-settings-body">
+          <ul class="nav nav-tabs mb-3" role="tablist">
+            <li class="nav-item" role="presentation">
+              <button
+                id="pianoSettingsGeneralTab"
+                class="nav-link active"
+                data-bs-toggle="tab"
+                data-bs-target="#pianoSettingsGeneralPane"
+                type="button"
+                role="tab"
+                aria-controls="pianoSettingsGeneralPane"
+                aria-selected="true"
+              >General</button>
+            </li>
+            <li class="nav-item" role="presentation">
+              <button
+                id="pianoSettingsAudioTab"
+                class="nav-link"
+                data-bs-toggle="tab"
+                data-bs-target="#pianoSettingsAudioPane"
+                type="button"
+                role="tab"
+                aria-controls="pianoSettingsAudioPane"
+                aria-selected="false"
+              >Audio</button>
+            </li>
+          </ul>
+          <div class="tab-content">
+            <div
+              id="pianoSettingsGeneralPane"
+              class="tab-pane fade show active"
+              role="tabpanel"
+              aria-labelledby="pianoSettingsGeneralTab"
+            >
+              <div class="piano-settings-grid">
+                <section class="piano-settings-section">
+                  <h6>Colores</h6>
+                  <div class="piano-color-grid">
+                    <label>Izquierda anticipación <input id="pianoColorLeft" type="color"></label>
+                    <label>Izquierda próxima <input id="pianoColorLeftUpcoming" type="color"></label>
+                    <label>Izquierda activa <input id="pianoColorLeftActive" type="color"></label>
+                    <label>Derecha anticipación <input id="pianoColorRight" type="color"></label>
+                    <label>Derecha próxima <input id="pianoColorRightUpcoming" type="color"></label>
+                    <label>Derecha activa <input id="pianoColorRightActive" type="color"></label>
+                    <label>Nota incorrecta <input id="pianoColorIncorrect" type="color"></label>
+                  </div>
+                </section>
+
+                <section class="piano-settings-section">
+                  <h6>Teclado y anticipación</h6>
+                  <div class="piano-controls-grid">
+                    <label><input id="pianoShowNames" type="checkbox"> Mostrar nombres de notas</label>
+                    <label><input id="pianoShowMidiNumbers" type="checkbox"> Mostrar números MIDI</label>
+                    <label><input id="pianoProgressiveUpcomingFill" type="checkbox"> Relleno progresivo en teclas próximas</label>
+                    <label>Nomenclatura
+                      <select id="pianoNotation" class="form-select form-select-sm">
+                        <option value="C">C</option>
+                        <option value="DO">DO</option>
+                      </select>
+                    </label>
+                    <label>Mínimo teclado
+                      <input id="pianoKeyboardMin" type="number" min="0" max="127" class="form-control form-control-sm">
+                    </label>
+                    <label>Máximo teclado
+                      <input id="pianoKeyboardMax" type="number" min="0" max="127" class="form-control form-control-sm">
+                    </label>
+                    <label>Izquierda hasta MIDI
+                      <input id="pianoLeftMax" type="number" min="0" max="127" class="form-control form-control-sm">
+                    </label>
+                    <label>Ventana anticipación (s)
+                      <input id="pianoAnticipationSeconds" type="number" min="0.25" max="30" step="0.25" class="form-control form-control-sm">
+                    </label>
+                    <label>Escala temporal
+                      <input id="pianoAnticipationScale" type="number" min="0.1" max="5" step="0.1" class="form-control form-control-sm">
+                    </label>
+                    <label>Zona ingreso teclado
+                      <select id="pianoEntryZone" class="form-select form-select-sm">
+                        <option value="1">1/8</option>
+                        <option value="2">2/8</option>
+                        <option value="3">3/8</option>
+                        <option value="4">4/8</option>
+                        <option value="5">5/8</option>
+                        <option value="6">6/8</option>
+                        <option value="7">7/8</option>
+                      </select>
+                    </label>
+                    <label>Separación entre notas
+                      <input id="pianoNoteSpacing" type="number" min="0.1" max="4" step="0.1" class="form-control form-control-sm">
+                    </label>
+                    <label>Tamaño indicadores
+                      <input id="pianoIndicatorSize" type="number" min="0.1" max="1" step="0.05" class="form-control form-control-sm">
+                    </label>
+                    <label>Orientación anticipación
+                      <select id="pianoOrientation" class="form-select form-select-sm">
+                        <option value="vertical">vertical</option>
+                        <option value="horizontal">horizontal</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+
+                <section class="piano-settings-section">
+                  <h6>Ancho de teclas (offset)</h6>
+                  <div class="piano-controls-grid">
+                    <div class="piano-key-width-row">
+                      <strong>Teclas blancas:</strong>
+                      <span id="pianoWhiteKeyOffsetLabel">0.0%</span>
+                      <button type="button" class="btn btn-outline-light btn-sm" onclick="adjustPianoGlobalKeyWidthOffset('white', 0.5)">+%</button>
+                      <button type="button" class="btn btn-outline-secondary btn-sm" onclick="resetPianoGlobalKeyWidthOffset('white')">Reset (0%)</button>
+                      <button type="button" class="btn btn-outline-light btn-sm" onclick="adjustPianoGlobalKeyWidthOffset('white', -0.5)">-%</button>
+                    </div>
+                    <div class="piano-key-width-row">
+                      <strong>Teclas negras:</strong>
+                      <span id="pianoBlackKeyOffsetLabel">0.0%</span>
+                      <button type="button" class="btn btn-outline-light btn-sm" onclick="adjustPianoGlobalKeyWidthOffset('black', 0.5)">+%</button>
+                      <button type="button" class="btn btn-outline-secondary btn-sm" onclick="resetPianoGlobalKeyWidthOffset('black')">Reset (0%)</button>
+                      <button type="button" class="btn btn-outline-light btn-sm" onclick="adjustPianoGlobalKeyWidthOffset('black', -0.5)">-%</button>
+                    </div>
+                    <label>Teclas del rango activo (selección múltiple)
+                      <select id="pianoKeyWidthList" class="form-select form-select-sm" size="12" multiple></select>
+                    </label>
+                    <div class="piano-key-width-row">
+                      <span id="pianoKeyWidthSelectionLabel">Sin selección.</span>
+                      <button type="button" class="btn btn-outline-light btn-sm" onclick="adjustSelectedPianoKeyWidths(0.5)">+%</button>
+                      <button type="button" class="btn btn-outline-secondary btn-sm" onclick="resetSelectedPianoKeyWidths()">Reset (0%)</button>
+                      <button type="button" class="btn btn-outline-light btn-sm" onclick="adjustSelectedPianoKeyWidths(-0.5)">-%</button>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="piano-settings-section">
+                  <h6>Superficies</h6>
+                  <div class="piano-controls-grid">
+                    <label>Escena
+                      <select id="pianoSurfaceScene" class="form-select form-select-sm"></select>
+                    </label>
+                    <label>Superficie teclado
+                      <select id="pianoSurfaceKeyboard" class="form-select form-select-sm"></select>
+                    </label>
+                    <div class="d-flex gap-2 align-items-end">
+                      <button class="btn btn-outline-info btn-sm" onclick="assignPianoSurface('piano_keyboard')">Asignar teclado</button>
+                      <button class="btn btn-outline-light btn-sm" onclick="createPianoSurface('piano_keyboard')">Crear teclado</button>
+                    </div>
+                    <label>Superficie anticipación
+                      <select id="pianoSurfaceAnticipation" class="form-select form-select-sm"></select>
+                    </label>
+                    <div class="d-flex gap-2 align-items-end">
+                      <button class="btn btn-outline-info btn-sm" onclick="assignPianoSurface('piano_anticipation')">Asignar anticipación</button>
+                      <button class="btn btn-outline-light btn-sm" onclick="createPianoSurface('piano_anticipation')">Crear anticipación</button>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+            <div
+              id="pianoSettingsAudioPane"
+              class="tab-pane fade"
+              role="tabpanel"
+              aria-labelledby="pianoSettingsAudioTab"
+            >
+              <section class="piano-settings-section">
+                <h6>Audio MIDI</h6>
+                <div class="piano-controls-grid">
+                  <label><input id="pianoSoundEnabledSetting" type="checkbox"> Habilitar acompañamiento MIDI</label>
+                  <label><input id="pianoAudioMuted" type="checkbox"> Mute</label>
+                  <label>Volumen (%)
+                    <input id="pianoAudioVolume" type="number" min="0" max="100" step="1" class="form-control form-control-sm">
+                  </label>
+                  <label>Salida MIDI
+                    <select id="pianoAudioOutput" class="form-select form-select-sm"></select>
+                  </label>
+                </div>
+                <div id="pianoAudioOutputWarning" class="small text-warning mt-2" hidden></div>
+              </section>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer border-secondary">
+          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cerrar</button>
+          <button class="btn btn-success btn-sm" onclick="savePianoSettings()">Guardar ajustes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="devicesModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-secondary">
+        <div class="modal-header border-secondary">
+          <h5 class="modal-title">Dispositivos en red (piano_mapping_game)</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body">
+          <div class="d-flex gap-2 mb-2">
+            <button class="btn btn-outline-info btn-sm" onclick="searchDevices()">Buscar</button>
+          </div>
+          <div class="table-responsive">
+            <table class="table table-sm table-dark table-striped align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Host</th>
+                  <th>IP</th>
+                  <th>Puerto</th>
+                </tr>
+              </thead>
+              <tbody id="devicesTableBody"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
@@ -185,6 +682,12 @@
             <li class="nav-item" role="presentation"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#galleryImages" type="button">Imágenes</button></li>
             <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#galleryAnimations" type="button">Animaciones</button></li>
           </ul>
+          <div id="galleryUploadProgress" class="mt-2" hidden aria-live="polite">
+            <div id="galleryUploadProgressText" class="small text-light mb-1">Subiendo archivo...</div>
+            <div class="progress" role="progressbar" aria-label="Progreso de carga de galería" aria-valuemin="0" aria-valuemax="100">
+              <div id="galleryUploadProgressBar" class="progress-bar bg-info text-dark" style="width: 0%" aria-valuenow="0">0%</div>
+            </div>
+          </div>
           <div class="tab-content h-100">
             <div class="tab-pane fade show active h-100" id="galleryImages"><div id="galleryImageGrid" class="gallery-grid"></div></div>
             <div class="tab-pane fade h-100" id="galleryAnimations"><div id="galleryAnimationGrid" class="gallery-grid"></div></div>

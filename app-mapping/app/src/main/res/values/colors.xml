@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="md_theme_light_primary">#2A6EEA</color>
+    <color name="md_theme_dark_primary">#8CB4FF</color>
+    <color name="md_theme_light_background">#FCFCFF</color>
+    <color name="md_theme_dark_background">#10131A</color>
+</resources>

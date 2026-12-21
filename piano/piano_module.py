@@ -1,31 +1,67 @@
 import bisect
 import copy
 import json
+import math
 import os
 import shutil
 import threading
+import time
+
+import cv2
 
 from piano.anticipation_renderer import render_anticipation
-from piano.midi_audio import MidiAudio
+from piano.midi_audio import (
+    MidiAudio,
+    available_output_names,
+    is_probably_loopback_output
+)
 from piano.midi_engine import MidiEngine
-from piano.midi_manager import load_midi_file
-from piano.piano_renderer import render_keyboard, keyboard_upcoming_seconds, hand_for_pitch
+from piano.midi_manager import MidiNote, load_midi_file
+from piano.piano_renderer import (
+    render_keyboard,
+    render_keyboard_start_delay,
+    keyboard_upcoming_seconds,
+    hand_for_pitch
+)
 from piano.piano_settings import PianoSettings
 from piano.score_model import (
+    CLEF_OPTIONS,
     DEFAULT_TEMPO,
     MEASURES_PER_SYSTEM,
     NOTE_TYPES,
     SYSTEMS_PER_PAGE,
+    beats_per_measure,
+    beats_per_page,
     copy_score,
     default_score,
     sanitize_score,
     sanitize_scores,
     score_summary,
-    score_to_notes
+    score_to_notes,
+    systems_per_page
 )
 
 
 class PianoSession:
+    START_DELAY_SECONDS = 5.0
+    METRONOME_NOTE_DURATION_SECONDS = 0.05
+    METRONOME_NORMAL_PITCH = 105
+    METRONOME_ACCENT_PITCH = 112
+    METRONOME_NORMAL_VELOCITY = 84
+    METRONOME_ACCENT_VELOCITY = 120
+    METRONOME_SUBDIVISIONS = (
+        ("whole", "1/1 · Redonda", 4.0),
+        ("half", "1/2 · Blanca", 2.0),
+        ("quarter", "1/4 · Negra", 1.0),
+        ("eighth", "1/8 · Corchea", 0.5),
+        ("eighth_triplet", "1/8T · Tresillo", 1.0 / 3.0),
+        ("sixteenth", "1/16 · Semicorchea", 0.25),
+        ("thirty_second", "1/32 · Fusa", 0.125)
+    )
+    METRONOME_SUBDIVISION_MAP = {
+        key: beats for key, _label, beats in METRONOME_SUBDIVISIONS
+    }
+
     def __init__(self, project_dir=None):
         self._lock = threading.RLock()
         self.project_dir = None
@@ -36,14 +72,38 @@ class PianoSession:
         self._render_notes = ()
         self._note_starts = ()
         self._note_events = ()
+        self._start_note_pitches = ()
         self._active_note_indices = set()
+        self._preview_highlight_pitches = ()
         self._event_cursor = 0
         self._last_frame_time = None
         self.audio = MidiAudio(self._audio_snapshot)
         self.scores = []
         self.active_score_id = None
         self.source_mode = "midi"
+        self._start_delay_deadline = None
+        self._start_delay_total_seconds = 0.0
         self._loaded = False
+        self._state_meta_cache = {
+            "loaded": False,
+            "source_mode": "midi",
+            "source_name": "",
+            "active_score_id": None,
+            "scores_count": 0,
+            "sound_requested": False,
+            "metronome_enabled": self.settings.metronome_enabled,
+            "metronome_subdivision": self.settings.metronome_subdivision,
+            "start_delay_remaining": 0.0,
+            "score_symbol_size_offset_percent": self.settings.score_symbol_size_offset_percent,
+            "score_note_duration_line_enabled": self.settings.score_note_duration_line_enabled,
+            "load_warning": "",
+            "score_highlight_colors": {
+                "left_upcoming_color": self.settings.left_upcoming_color,
+                "left_active_color": self.settings.left_active_color,
+                "right_upcoming_color": self.settings.right_upcoming_color,
+                "right_active_color": self.settings.right_active_color
+            }
+        }
         if project_dir:
             self.load_project(project_dir)
 
@@ -72,6 +132,36 @@ class PianoSession:
         directory = os.path.join(self.project_dir, "assets", "midi")
         os.makedirs(directory, exist_ok=True)
         return directory
+
+    @staticmethod
+    def _normalize_midi_filename(name, fallback_extension=".mid"):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Ingresá un nombre de archivo MIDI.")
+        filename = os.path.basename(name.replace("\\", "/").strip())
+        if filename in ("", ".", ".."):
+            raise ValueError("El nombre del archivo MIDI no es válido.")
+        stem, extension = os.path.splitext(filename)
+        if not extension:
+            extension = str(fallback_extension or ".mid").lower()
+            filename = filename + extension
+        extension = extension.lower()
+        if extension not in (".mid", ".midi"):
+            raise ValueError("El nombre debe terminar en .mid o .midi.")
+        if not stem.strip():
+            raise ValueError("El nombre del archivo MIDI no es válido.")
+        return filename
+
+    @staticmethod
+    def _midi_with_path(parsed, absolute_path):
+        return parsed.__class__(
+            path=os.path.abspath(absolute_path),
+            format=parsed.format,
+            division=parsed.division,
+            duration=parsed.duration,
+            notes=parsed.notes,
+            chords=parsed.chords,
+            tracks=parsed.tracks
+        )
 
     def _resolve_project_midi(self, midi_reference):
         if not isinstance(midi_reference, str) or not midi_reference.strip():
@@ -225,7 +315,7 @@ class PianoSession:
                 )
             os.replace(temporary_path, path)
 
-    def import_midi(self, source_path):
+    def import_midi(self, source_path, target_name=None):
         extension = os.path.splitext(source_path)[1].lower()
         if extension not in (".mid", ".midi"):
             raise ValueError("Seleccioná un archivo .mid o .midi.")
@@ -235,7 +325,10 @@ class PianoSession:
 
         midi_dir = os.path.join(self.project_dir, "assets", "midi")
         os.makedirs(midi_dir, exist_ok=True)
-        base_name = os.path.basename(source_path)
+        base_name = self._normalize_midi_filename(
+            target_name if target_name is not None else os.path.basename(source_path),
+            fallback_extension=extension
+        )
         destination = os.path.join(midi_dir, base_name)
         stem, suffix = os.path.splitext(base_name)
         version = 1
@@ -247,15 +340,7 @@ class PianoSession:
 
         relative = os.path.relpath(destination, self.project_dir).replace("\\", "/")
         with self._lock:
-            mapped = parsed.__class__(
-                path=os.path.abspath(destination),
-                format=parsed.format,
-                division=parsed.division,
-                duration=parsed.duration,
-                notes=parsed.notes,
-                chords=parsed.chords,
-                tracks=parsed.tracks
-            )
+            mapped = self._midi_with_path(parsed, destination)
             result = self._use_project_midi_unlocked(relative, parsed=mapped)
             self.settings.update(manual_hands={})
             return result
@@ -284,6 +369,33 @@ class PianoSession:
             if self.source_mode == "midi":
                 self._apply_source()
 
+    def rename_project_midi(self, midi_reference, new_name):
+        with self._lock:
+            relative, absolute = self._resolve_project_midi(midi_reference)
+            if not os.path.isfile(absolute):
+                raise FileNotFoundError(f"No se encontró el MIDI seleccionado: {relative}")
+            fallback_extension = os.path.splitext(relative)[1].lower() or ".mid"
+            filename = self._normalize_midi_filename(
+                new_name,
+                fallback_extension=fallback_extension
+            )
+            new_relative, new_absolute = self._resolve_project_midi(filename)
+            if os.path.normcase(new_absolute) == os.path.normcase(absolute):
+                return new_relative
+            if os.path.exists(new_absolute):
+                raise ValueError("Ya existe un MIDI con ese nombre.")
+
+            os.replace(absolute, new_absolute)
+
+            if self.settings.midi_file == relative:
+                self.settings.update(midi_file=new_relative)
+
+            current_path = os.path.abspath(getattr(self.midi_file, "path", ""))
+            if current_path and os.path.normcase(current_path) == os.path.normcase(absolute):
+                self.midi_file = self._midi_with_path(self.midi_file, new_absolute)
+
+            return new_relative
+
     def set_tracks(self, tracks):
         with self._lock:
             if self.midi_file is None:
@@ -299,6 +411,22 @@ class PianoSession:
     def note_hands(self):
         return {pitch: hand_for_pitch(self.settings, pitch) for pitch in range(128)}
 
+    def set_preview_highlight_pitches(self, pitches):
+        with self._lock:
+            if pitches is None:
+                self._preview_highlight_pitches = ()
+                return
+            normalized = set()
+            for pitch in pitches:
+                if isinstance(pitch, bool) or not isinstance(pitch, (int, float)):
+                    continue
+                if int(pitch) != pitch:
+                    continue
+                value = int(pitch)
+                if 0 <= value <= 127:
+                    normalized.add(value)
+            self._preview_highlight_pitches = tuple(sorted(normalized))
+
     def _rebuild_schedule(self, notes):
         self._render_notes = tuple(notes)
         self._note_starts = tuple(note.start for note in self._render_notes)
@@ -307,6 +435,16 @@ class PianoSession:
             events.append((note.start, 1, index))
             events.append((note.end, 0, index))
         self._note_events = tuple(sorted(events))
+        if self._render_notes:
+            min_start = min(note.start for note in self._render_notes)
+            tolerance = 1e-4
+            self._start_note_pitches = tuple(sorted({
+                int(note.pitch)
+                for note in self._render_notes
+                if abs(note.start - min_start) <= tolerance
+            }))
+        else:
+            self._start_note_pitches = ()
         self._active_note_indices.clear()
         self._event_cursor = 0
         self._last_frame_time = None
@@ -338,77 +476,436 @@ class PianoSession:
         )
         return tuple(self._render_notes[index] for index in sorted(note_indices))
 
-    def get_frame(self, role, width, height, playback=False):
-        with self._lock:
-            now = self.engine.current_time()
-            notes = self._notes_for_time(now)
-            if role == "piano_keyboard":
-                return render_keyboard(
-                    width,
-                    height,
-                    notes,
-                    now,
-                    self.settings,
-                    selected_tracks=None,
-                    show_keys=not playback
-                )
-            if role == "piano_anticipation":
-                return render_anticipation(
-                    width,
-                    height,
-                    notes,
-                    now,
-                    self.settings,
-                    self.note_hands(),
-                    selected_tracks=None,
-                    show_guides=not playback
-                )
-            return None
+    def _queue_start_delay_unlocked(self, delay_seconds):
+        delay = max(0.0, float(delay_seconds))
+        if delay <= 0.0:
+            self._start_delay_deadline = None
+            self._start_delay_total_seconds = 0.0
+            return
+        self._start_delay_total_seconds = delay
+        self._start_delay_deadline = time.perf_counter() + delay
 
-    def stop(self):
-        self.engine.stop()
-        self.audio.stop()
+    def _clear_start_delay_unlocked(self):
+        self._start_delay_deadline = None
+        self._start_delay_total_seconds = 0.0
 
-    def start(self):
-        if not self.loaded:
-            raise ValueError("Importá un MIDI o seleccioná una partitura antes de iniciar la sesión.")
-        if self.settings.sound_enabled:
-            self.set_sound(True)
+    def _start_delay_remaining_unlocked(self):
+        if self._start_delay_deadline is None:
+            return 0.0
+        return max(0.0, self._start_delay_deadline - time.perf_counter())
+
+    def _visible_start_note_pitches_unlocked(self):
+        low = self.settings.keyboard_min_pitch
+        high = self.settings.keyboard_max_pitch
+        in_range_notes = [
+            note for note in self._render_notes
+            if low <= int(note.pitch) <= high
+        ]
+        if in_range_notes:
+            min_start = min(note.start for note in in_range_notes)
+            tolerance = 1e-4
+            return tuple(sorted({
+                int(note.pitch)
+                for note in in_range_notes
+                if abs(note.start - min_start) <= tolerance
+            }))
+        return tuple(sorted({
+            int(pitch)
+            for pitch in self._start_note_pitches
+            if low <= int(pitch) <= high
+        }))
+
+    def _countdown_lit_keyboard_pitches_unlocked(self, remaining_seconds):
+        total = max(0.001, float(self._start_delay_total_seconds or self.START_DELAY_SECONDS))
+        ratio = max(0.0, min(1.0, float(remaining_seconds) / total))
+        pitches = list(range(self.settings.keyboard_min_pitch, self.settings.keyboard_max_pitch + 1))
+        total_pitches = len(pitches)
+        initial = self._visible_start_note_pitches_unlocked()
+        if total_pitches == 0:
+            return {"lit": initial, "initial": initial}
+        keep = int(math.ceil(total_pitches * ratio))
+        keep = max(0, min(total_pitches, keep))
+        center = (total_pitches - 1) / 2.0
+        ordered_indexes = sorted(
+            range(total_pitches),
+            key=lambda index: (abs(index - center), index)
+        )
+        selected = ordered_indexes[:keep]
+        dynamic = {pitches[index] for index in selected}
+        lit = tuple(sorted(dynamic.union(initial)))
+        return {"lit": lit, "initial": initial}
+
+    def _resolve_delayed_start_unlocked(self):
+        if self._start_delay_deadline is None:
+            return
+        if time.perf_counter() < self._start_delay_deadline:
+            return
+        self._start_delay_deadline = None
+        self._start_delay_total_seconds = 0.0
         self.engine.play()
 
+    @staticmethod
+    def _draw_start_delay_overlay(frame, remaining_seconds):
+        if frame is None:
+            return frame
+        number = max(1, int(math.ceil(max(0.0, float(remaining_seconds)))))
+        text = str(number)
+        height, width = frame.shape[:2]
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = max(1.0, min(width, height) / 160.0)
+        thickness = max(2, int(round(font_scale * 1.8)))
+        text_size, baseline = cv2.getTextSize(text, font, font_scale, thickness)
+        text_width, text_height = text_size
+        x = max(0, (width - text_width) // 2)
+        y = max(text_height + 12, (height + text_height) // 2)
+
+        pad_x = max(14, text_width // 5)
+        pad_y = max(10, text_height // 4)
+        left = max(0, x - pad_x)
+        right = min(width, x + text_width + pad_x)
+        top = max(0, y - text_height - pad_y)
+        bottom = min(height, y + baseline + pad_y)
+        if right > left and bottom > top:
+            overlay = frame.copy()
+            cv2.rectangle(overlay, (left, top), (right, bottom), (0, 0, 0), -1)
+            alpha = 0.55
+            frame[top:bottom, left:right] = cv2.addWeighted(
+                overlay[top:bottom, left:right],
+                alpha,
+                frame[top:bottom, left:right],
+                1.0 - alpha,
+                0
+            )
+        cv2.putText(
+            frame,
+            text,
+            (x, y),
+            font,
+            font_scale,
+            (255, 255, 255),
+            thickness,
+            cv2.LINE_AA
+        )
+        return frame
+
+    def get_frame(self, role, width, height, playback=False):
+        with self._lock:
+            self._resolve_delayed_start_unlocked()
+            now = self.engine.current_time()
+            start_delay_remaining = self._start_delay_remaining_unlocked()
+            notes = self._notes_for_time(now)
+            settings = self.settings
+            hands = self.note_hands() if role == "piano_anticipation" else None
+            highlight_pitches = (
+                self._preview_highlight_pitches
+                if role == "piano_keyboard" and not playback
+                else ()
+            )
+
+        if role == "piano_keyboard":
+            if playback and start_delay_remaining > 0.0:
+                with self._lock:
+                    lit_pitches = self._countdown_lit_keyboard_pitches_unlocked(start_delay_remaining)
+                return render_keyboard_start_delay(
+                    width,
+                    height,
+                    settings,
+                    lit_pitches
+                )
+            frame = render_keyboard(
+                width,
+                height,
+                notes,
+                now,
+                settings,
+                selected_tracks=None,
+                show_keys=not playback,
+                highlight_pitches=highlight_pitches
+            )
+            return frame
+        if role == "piano_anticipation":
+            frame = render_anticipation(
+                width,
+                height,
+                notes,
+                now,
+                settings,
+                hands,
+                selected_tracks=None,
+                show_guides=not playback
+            )
+            if playback and start_delay_remaining > 0.0:
+                return self._draw_start_delay_overlay(frame, start_delay_remaining)
+            return frame
+        return None
+
+    def stop(self):
+        with self._lock:
+            self._clear_start_delay_unlocked()
+            self.engine.stop()
+        self.audio.stop()
+
+    def start(self, delayed=False, delay_seconds=None):
+        if not self.loaded:
+            raise ValueError("Importá un MIDI o seleccioná una partitura antes de iniciar la sesión.")
+        if self._should_output_audio_unlocked():
+            self.apply_audio_preferences()
+        with self._lock:
+            if delayed:
+                seconds = self.START_DELAY_SECONDS if delay_seconds is None else delay_seconds
+                self.engine.pause()
+                self._queue_start_delay_unlocked(seconds)
+                self.audio.request_reset()
+                return
+            self._clear_start_delay_unlocked()
+            self.engine.play()
+
     def pause(self):
-        self.engine.pause()
+        with self._lock:
+            self._clear_start_delay_unlocked()
+            self.engine.pause()
 
     def seek(self, seconds):
-        self.engine.seek(seconds)
+        with self._lock:
+            self.engine.seek(seconds)
         self.audio.request_reset()
 
     def set_speed(self, speed):
         self.engine.set_speed(speed)
 
-    def set_sound(self, enabled):
-        if enabled:
-            try:
-                self.audio.start()
-            except (OSError, RuntimeError) as error:
-                self.audio.error = str(error)
-                self.settings.update(sound_enabled=False)
-                raise
+    def _should_output_audio_unlocked(self):
+        return bool(self.settings.sound_enabled or self.settings.metronome_enabled)
+
+    def _sync_audio_output_for_settings_unlocked(self):
+        if self._should_output_audio_unlocked():
+            self.audio.start(self.settings.audio_output_name)
         else:
             self.audio.stop()
-        self.settings.update(sound_enabled=enabled)
+
+    def set_sound(self, enabled):
+        with self._lock:
+            previous = bool(self.settings.sound_enabled)
+            self.settings.update(sound_enabled=bool(enabled))
+            try:
+                self._sync_audio_output_for_settings_unlocked()
+            except (OSError, RuntimeError) as error:
+                self.audio.error = str(error)
+                self.settings.update(sound_enabled=previous)
+                raise
+
+    def set_metronome_enabled(self, enabled):
+        with self._lock:
+            previous = bool(self.settings.metronome_enabled)
+            self.settings.update(metronome_enabled=bool(enabled))
+            try:
+                self._sync_audio_output_for_settings_unlocked()
+            except (OSError, RuntimeError) as error:
+                self.audio.error = str(error)
+                self.settings.update(metronome_enabled=previous)
+                raise
+
+    def set_metronome_subdivision(self, subdivision):
+        key = str(subdivision or "").strip()
+        if key not in self.METRONOME_SUBDIVISION_MAP:
+            raise ValueError("La subdivisión del metrónomo no es válida.")
+        with self._lock:
+            self.settings.update(metronome_subdivision=key)
+
+    @classmethod
+    def metronome_subdivision_options(cls):
+        return [
+            {
+                "key": key,
+                "label": label,
+                "beats": beats
+            }
+            for key, label, beats in cls.METRONOME_SUBDIVISIONS
+        ]
+
+    def apply_audio_preferences(self):
+        with self._lock:
+            self._sync_audio_output_for_settings_unlocked()
+
+    def list_audio_outputs(self):
+        return available_output_names()
+
+    @staticmethod
+    def is_probably_silent_audio_output(output_name):
+        return is_probably_loopback_output(output_name)
+
+    def _tempo_from_midi_time_unlocked(self, timeline_seconds):
+        if self.source_mode != "midi" or self.midi_file is None:
+            return None
+        tempo_map = getattr(self.midi_file, "tempo_map", None)
+        if not isinstance(tempo_map, (list, tuple)) or not tempo_map:
+            return None
+        starts = []
+        valid_entries = []
+        for item in tempo_map:
+            if not isinstance(item, (list, tuple)) or len(item) < 3:
+                continue
+            try:
+                start_seconds = float(item[0])
+                bpm = float(item[2])
+            except (TypeError, ValueError):
+                continue
+            if start_seconds < 0:
+                continue
+            starts.append(start_seconds)
+            valid_entries.append((start_seconds, bpm))
+        if not valid_entries:
+            return None
+        index = 0
+        if timeline_seconds is not None:
+            index = bisect.bisect_right(starts, float(timeline_seconds) + 1e-9) - 1
+            index = max(0, min(index, len(valid_entries) - 1))
+        return valid_entries[index][1]
+
+    def _current_tempo_unlocked(self, timeline_seconds=None):
+        score = self._active_score() if self.source_mode == "score" else None
+        if score is not None:
+            return max(20.0, min(280.0, float(score.get("tempo", DEFAULT_TEMPO))))
+        tempo = self._tempo_from_midi_time_unlocked(timeline_seconds)
+        if tempo is not None:
+            return max(20.0, min(280.0, float(tempo)))
+        return float(DEFAULT_TEMPO)
+
+    def _timeline_beat_and_tempo_unlocked(self, timeline_seconds):
+        if timeline_seconds is None or timeline_seconds < 0:
+            return None, None
+        score = self._active_score() if self.source_mode == "score" else None
+        if score is not None:
+            tempo = self._current_tempo_unlocked(timeline_seconds)
+            beat = float(timeline_seconds) * (tempo / 60.0)
+            return beat, tempo
+        if self.source_mode == "midi" and self.midi_file is not None:
+            tempo_map = getattr(self.midi_file, "tempo_map", None)
+            if isinstance(tempo_map, (list, tuple)) and tempo_map:
+                starts = []
+                beats = []
+                bpms = []
+                for item in tempo_map:
+                    if not isinstance(item, (list, tuple)) or len(item) < 3:
+                        continue
+                    try:
+                        start_seconds = float(item[0])
+                        start_beat = float(item[1])
+                        bpm = float(item[2])
+                    except (TypeError, ValueError):
+                        continue
+                    starts.append(start_seconds)
+                    beats.append(start_beat)
+                    bpms.append(bpm)
+                if starts:
+                    index = bisect.bisect_right(starts, float(timeline_seconds) + 1e-9) - 1
+                    index = max(0, min(index, len(starts) - 1))
+                    tempo = max(20.0, min(280.0, bpms[index]))
+                    beat = beats[index] + max(0.0, float(timeline_seconds) - starts[index]) * (tempo / 60.0)
+                    return beat, tempo
+        tempo = self._current_tempo_unlocked(timeline_seconds)
+        beat = float(timeline_seconds) * (tempo / 60.0)
+        return beat, tempo
+
+    def _current_beats_per_measure_unlocked(self):
+        score = self._active_score() if self.source_mode == "score" else None
+        signature = score.get("time_signature") if score is not None else (4, 4)
+        return max(1e-6, float(beats_per_measure(signature)))
+
+    def _metronome_note_for_time_unlocked(self, timeline_seconds, volume_scale):
+        if timeline_seconds is None or timeline_seconds < 0:
+            return None
+        subdivision = self.settings.metronome_subdivision
+        step_beats = self.METRONOME_SUBDIVISION_MAP.get(subdivision)
+        if step_beats is None:
+            return None
+        beat_value, tempo = self._timeline_beat_and_tempo_unlocked(timeline_seconds)
+        if beat_value is None or tempo is None:
+            return None
+        seconds_per_beat = 60.0 / max(20.0, tempo)
+        tick_index = int(math.floor((beat_value + 1e-9) / step_beats))
+        tick_beat = tick_index * step_beats
+        beat_since_tick = max(0.0, beat_value - tick_beat)
+        elapsed_seconds_since_tick = beat_since_tick * seconds_per_beat
+        note_duration = min(
+            self.METRONOME_NOTE_DURATION_SECONDS,
+            max(0.01, seconds_per_beat * step_beats * 0.45)
+        )
+        if elapsed_seconds_since_tick >= note_duration:
+            return None
+        beats_in_measure = self._current_beats_per_measure_unlocked()
+        beat_in_measure = tick_beat % beats_in_measure
+        accent = (
+            abs(beat_in_measure) <= 1e-4
+            or abs(beat_in_measure - beats_in_measure) <= 1e-4
+        )
+        base_velocity = (
+            self.METRONOME_ACCENT_VELOCITY
+            if accent
+            else self.METRONOME_NORMAL_VELOCITY
+        )
+        velocity = max(1, min(127, int(round(base_velocity * volume_scale))))
+        pitch = self.METRONOME_ACCENT_PITCH if accent else self.METRONOME_NORMAL_PITCH
+        return MidiNote(
+            pitch=int(pitch),
+            start=float(tick_beat),
+            end=float(tick_beat + step_beats),
+            velocity=velocity,
+            track=-1000,
+            channel=0
+        )
 
     def _audio_snapshot(self):
         if not self._lock.acquire(blocking=False):
             return None
         try:
+            self._resolve_delayed_start_unlocked()
             now = self.engine.current_time()
-            if not self.engine.playing:
+            delay_remaining = self._start_delay_remaining_unlocked()
+            timeline_seconds = None
+            if self.settings.metronome_enabled:
+                if self.engine.playing:
+                    timeline_seconds = now
+                elif delay_remaining > 0.0 and self._start_delay_total_seconds > 0.0:
+                    progressed = max(0.0, self._start_delay_total_seconds - delay_remaining)
+                    timeline_seconds = now + progressed
+
+            if not self.engine.playing and timeline_seconds is None:
                 return ()
-            return tuple(
-                note for note in self._notes_for_time(now)
-                if note.start <= now < note.end
-            )
+            if self.settings.audio_muted:
+                return ()
+            volume_scale = max(0.0, min(1.0, float(self.settings.audio_volume_percent) / 100.0))
+            if volume_scale <= 0.0:
+                return ()
+            active_song_notes = ()
+            if self.engine.playing and self.settings.sound_enabled:
+                active = [
+                    note for note in self._notes_for_time(now)
+                    if note.start <= now < note.end
+                ]
+                if volume_scale >= 0.999:
+                    active_song_notes = tuple(active)
+                else:
+                    active_song_notes = tuple(
+                        note.__class__(
+                            pitch=note.pitch,
+                            start=note.start,
+                            end=note.end,
+                            velocity=max(1, min(127, int(round(note.velocity * volume_scale)))),
+                            track=note.track,
+                            channel=note.channel
+                        )
+                        for note in active
+                    )
+
+            metronome_note = None
+            if self.settings.metronome_enabled:
+                metronome_note = self._metronome_note_for_time_unlocked(
+                    timeline_seconds,
+                    volume_scale
+                )
+            if metronome_note is None:
+                return active_song_notes
+            return active_song_notes + (metronome_note,)
         finally:
             self._lock.release()
 
@@ -467,12 +964,250 @@ class PianoSession:
             self.audio.request_reset()
             return copy_score(score)
 
+    @staticmethod
+    def _merge_intervals_units(intervals):
+        merged = []
+        for start_unit, end_unit in sorted(intervals):
+            start = int(start_unit)
+            end = int(end_unit)
+            if end <= start:
+                continue
+            if not merged or start > merged[-1][1]:
+                merged.append([start, end])
+            else:
+                merged[-1][1] = max(merged[-1][1], end)
+        return [(start, end) for start, end in merged]
+
+    @staticmethod
+    def _fill_staff_rest_events_units(
+        staff,
+        start_unit,
+        end_unit,
+        measure_units,
+        rest_type_units_desc,
+        target
+    ):
+        if end_unit <= start_unit:
+            return
+        smallest_units = rest_type_units_desc[-1][1]
+        position_unit = int(start_unit)
+        limit_unit = int(end_unit)
+
+        while position_unit < limit_unit:
+            boundary_unit = limit_unit
+            if measure_units > 0:
+                next_measure_boundary = ((position_unit // measure_units) + 1) * measure_units
+                boundary_unit = min(boundary_unit, next_measure_boundary)
+            remaining_unit = max(0, boundary_unit - position_unit)
+            while remaining_unit > 0:
+                note_type, type_units = next(
+                    (
+                        item for item in rest_type_units_desc
+                        if item[1] <= remaining_unit
+                    ),
+                    rest_type_units_desc[-1]
+                )
+                if type_units <= 0:
+                    break
+                target.append({
+                    "kind": "rest",
+                    "staff": staff,
+                    "note_type": note_type,
+                    "start_unit": position_unit,
+                    "duration_unit": type_units,
+                    "pitch": None,
+                    "velocity": 84
+                })
+                position_unit += type_units
+                remaining_unit -= type_units
+
+            if position_unit >= boundary_unit:
+                continue
+            fallback_unit = min(smallest_units, limit_unit - position_unit)
+            if fallback_unit <= 0:
+                break
+            target.append({
+                "kind": "rest",
+                "staff": staff,
+                "note_type": rest_type_units_desc[-1][0],
+                "start_unit": position_unit,
+                "duration_unit": fallback_unit,
+                "pitch": None,
+                "velocity": 84
+            })
+            position_unit += fallback_unit
+
+    def create_score_from_midi(self, midi_reference, score_name=None):
+        with self._lock:
+            relative, absolute = self._resolve_project_midi(midi_reference)
+            midi_data = load_midi_file(absolute)
+            valid_tracks = {track.index for track in midi_data.tracks}
+            selected_tracks = [
+                track for track in self.settings.selected_tracks
+                if track in valid_tracks
+            ]
+            if not selected_tracks:
+                raise ValueError(
+                    "No hay pistas seleccionadas para convertir a partitura."
+                )
+
+            selected_set = set(selected_tracks)
+            notes = [
+                note for note in midi_data.notes
+                if note.track in selected_set and note.end > note.start
+            ]
+            if not notes:
+                raise ValueError(
+                    "Las pistas seleccionadas no contienen notas para convertir."
+                )
+
+            filename = os.path.splitext(os.path.basename(relative))[0]
+            name = filename
+            if isinstance(score_name, str) and score_name.strip():
+                name = score_name.strip()
+            score = default_score(name)
+            tempo = max(20, min(280, int(score.get("tempo", DEFAULT_TEMPO))))
+            beats_per_second = tempo / 60.0
+            page_span = beats_per_page(
+                score["time_signature"],
+                systems_per_page(score)
+            )
+            quantization_step = 0.0625
+            quantization_units_per_beat = max(
+                1,
+                int(round(1.0 / quantization_step))
+            )
+            measure_units = max(
+                1,
+                int(round(beats_per_measure(score["time_signature"]) * quantization_units_per_beat))
+            )
+            note_types = [
+                (key, beats)
+                for key, _label, beats, is_rest in NOTE_TYPES
+                if not is_rest
+            ]
+            rest_type_units_desc = sorted(
+                [
+                    (
+                        key,
+                        max(1, int(round(beats * quantization_units_per_beat)))
+                    )
+                    for key, _label, beats, is_rest in NOTE_TYPES
+                    if is_rest
+                ],
+                key=lambda item: item[1],
+                reverse=True
+            )
+            events_absolute = []
+            occupied_units_by_staff = {
+                "treble": [],
+                "bass": []
+            }
+            global_end_unit = 0
+
+            for index, note in enumerate(notes):
+                start_beat = max(0.0, note.start * beats_per_second)
+                duration = max(quantization_step, (note.end - note.start) * beats_per_second)
+                start_beat = round(start_beat / quantization_step) * quantization_step
+                duration = max(
+                    quantization_step,
+                    round(duration / quantization_step) * quantization_step
+                )
+                note_type = min(
+                    note_types,
+                    key=lambda item: (
+                        abs(item[1] - duration),
+                        item[1]
+                    )
+                )[0]
+                hand = hand_for_pitch(self.settings, int(note.pitch))
+                staff = "bass" if hand == "left" else "treble"
+                start_unit = int(round(start_beat * quantization_units_per_beat))
+                duration_unit = max(1, int(round(duration * quantization_units_per_beat)))
+                end_unit = start_unit + duration_unit
+                global_end_unit = max(global_end_unit, end_unit)
+                occupied_units_by_staff[staff].append((start_unit, end_unit))
+                events_absolute.append({
+                    "kind": "note",
+                    "id": f"{score['id']}-midi-{index + 1}",
+                    "start_unit": start_unit,
+                    "duration_unit": duration_unit,
+                    "note_type": note_type,
+                    "staff": staff,
+                    "pitch": int(note.pitch),
+                    "velocity": max(1, min(127, int(note.velocity)))
+                })
+
+            for staff in ("treble", "bass"):
+                merged = self._merge_intervals_units(occupied_units_by_staff[staff])
+                cursor_unit = 0
+                for start_unit, end_unit in merged:
+                    if start_unit > cursor_unit:
+                        self._fill_staff_rest_events_units(
+                            staff,
+                            cursor_unit,
+                            start_unit,
+                            measure_units,
+                            rest_type_units_desc,
+                            events_absolute
+                        )
+                    cursor_unit = max(cursor_unit, end_unit)
+                if global_end_unit > cursor_unit:
+                    self._fill_staff_rest_events_units(
+                        staff,
+                        cursor_unit,
+                        global_end_unit,
+                        measure_units,
+                        rest_type_units_desc,
+                        events_absolute
+                    )
+
+            events = []
+            rest_counter = 0
+            for event in sorted(
+                events_absolute,
+                key=lambda item: (
+                    int(item["start_unit"]),
+                    0 if item["kind"] == "note" else 1,
+                    0 if item["staff"] == "treble" else 1,
+                    str(item.get("id", ""))
+                )
+            ):
+                start_beat = event["start_unit"] / quantization_units_per_beat
+                duration_beats = event["duration_unit"] / quantization_units_per_beat
+                page = int(start_beat // page_span)
+                start_in_page = start_beat - page * page_span
+                event_id = event.get("id")
+                if not event_id:
+                    rest_counter += 1
+                    event_id = f"{score['id']}-rest-{rest_counter}"
+                events.append({
+                    "id": event_id,
+                    "page": page,
+                    "start_beat": round(start_in_page, 4),
+                    "duration_beats": round(duration_beats, 4),
+                    "note_type": event["note_type"],
+                    "staff": event["staff"],
+                    "pitch": event["pitch"],
+                    "velocity": event["velocity"]
+                })
+
+            score["events"] = events
+            sanitized = sanitize_score(score, index=len(self.scores))
+            self.scores.append(sanitized)
+            self.active_score_id = sanitized["id"]
+            self._set_source_mode("score")
+            self._apply_source()
+            self.audio.request_reset()
+            return copy_score(sanitized)
+
     def score_catalog(self):
         with self._lock:
             return {
                 "scores": [copy_score(score) for score in self.scores],
                 "active_score_id": self.active_score_id,
                 "source_mode": self.source_mode,
+                "clef_options": list(CLEF_OPTIONS),
                 "note_types": [
                     {
                         "key": key,
@@ -489,26 +1224,100 @@ class PianoSession:
                 }
             }
 
-    def get_state(self):
-        with self._lock:
-            position = self.engine.current_time()
-            score = self._active_score()
-            source_name = ""
-            if self.source_mode == "score" and score is not None:
-                source_name = score["name"]
-            elif self.source_mode == "midi" and self.midi_file is not None:
-                path = getattr(self.midi_file, "path", "")
-                source_name = os.path.basename(path) if path else "MIDI"
-            return {
-                "loaded": self.loaded,
-                "position": position,
-                "duration": self.engine.duration,
-                "playing": self.engine.playing,
-                "speed": self.engine.speed,
-                "sound_enabled": self.settings.sound_enabled and not self.audio.error,
-                "error": self.audio.error or self.load_warning,
-                "source_mode": self.source_mode,
-                "source_name": source_name,
-                "active_score_id": self.active_score_id,
-                "scores_count": len(self.scores)
+    def _state_meta_unlocked(self):
+        self._resolve_delayed_start_unlocked()
+        score = self._active_score()
+        source_name = ""
+        if self.source_mode == "score" and score is not None:
+            source_name = score["name"]
+        elif self.source_mode == "midi" and self.midi_file is not None:
+            path = getattr(self.midi_file, "path", "")
+            source_name = os.path.basename(path) if path else "MIDI"
+        return {
+            "loaded": self.loaded,
+            "source_mode": self.source_mode,
+            "source_name": source_name,
+            "active_score_id": self.active_score_id,
+            "scores_count": len(self.scores),
+            "sound_requested": self.settings.sound_enabled,
+            "metronome_enabled": self.settings.metronome_enabled,
+            "metronome_subdivision": self.settings.metronome_subdivision,
+            "start_delay_remaining": self._start_delay_remaining_unlocked(),
+            "keyboard_entry_zone_eighths": self.settings.keyboard_entry_zone_eighths,
+            "score_symbol_size_offset_percent": self.settings.score_symbol_size_offset_percent,
+            "score_note_duration_line_enabled": self.settings.score_note_duration_line_enabled,
+            "load_warning": self.load_warning,
+            "score_highlight_colors": {
+                "left_upcoming_color": self.settings.left_upcoming_color,
+                "left_active_color": self.settings.left_active_color,
+                "right_upcoming_color": self.settings.right_upcoming_color,
+                "right_active_color": self.settings.right_active_color
             }
+        }
+
+    def get_state(self):
+        position = 0.0
+        duration = self.engine.duration
+        playing = self.engine.playing
+        speed = self.engine.speed
+        meta = None
+
+        if self._lock.acquire(blocking=False):
+            try:
+                meta = self._state_meta_unlocked()
+                position = self.engine.current_time()
+                duration = self.engine.duration
+                playing = self.engine.playing
+                speed = self.engine.speed
+                self._state_meta_cache = meta
+            finally:
+                self._lock.release()
+        else:
+            meta = dict(self._state_meta_cache)
+            highlight = meta.get("score_highlight_colors", {})
+            meta["score_highlight_colors"] = dict(highlight)
+
+        audio_error = self.audio.error
+        return {
+            "loaded": bool(meta.get("loaded")),
+            "position": position,
+            "duration": duration,
+            "playing": playing,
+            "speed": speed,
+            "sound_enabled": bool(meta.get("sound_requested")) and not audio_error,
+            "metronome_enabled": bool(meta.get("metronome_enabled")),
+            "metronome_subdivision": str(
+                meta.get("metronome_subdivision", self.settings.metronome_subdivision)
+            ),
+            "metronome_subdivision_options": self.metronome_subdivision_options(),
+            "error": audio_error or meta.get("load_warning", ""),
+            "source_mode": meta.get("source_mode", "midi"),
+            "source_name": meta.get("source_name", ""),
+            "active_score_id": meta.get("active_score_id"),
+            "scores_count": int(meta.get("scores_count", 0)),
+            "start_delay_remaining": max(0.0, float(meta.get("start_delay_remaining", 0.0))),
+            "keyboard_entry_zone_eighths": int(
+                meta.get(
+                    "keyboard_entry_zone_eighths",
+                    self.settings.keyboard_entry_zone_eighths
+                )
+            ),
+            "score_symbol_size_offset_percent": float(
+                meta.get(
+                    "score_symbol_size_offset_percent",
+                    self.settings.score_symbol_size_offset_percent
+                )
+            ),
+            "score_note_duration_line_enabled": bool(
+                meta.get(
+                    "score_note_duration_line_enabled",
+                    self.settings.score_note_duration_line_enabled
+                )
+            ),
+            "score_highlight_colors": meta.get("score_highlight_colors", {
+                "left_upcoming_color": self.settings.left_upcoming_color,
+                "left_active_color": self.settings.left_active_color,
+                "right_upcoming_color": self.settings.right_upcoming_color,
+                "right_active_color": self.settings.right_active_color
+            })
+        }

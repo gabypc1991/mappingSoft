@@ -1,6 +1,6 @@
 import os
 import tkinter as tk
-from tkinter import colorchooser, filedialog, messagebox, ttk
+from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
 from piano.piano_renderer import note_name
 from piano.piano_transport import PianoTransport
@@ -17,7 +17,7 @@ class PianoSettingsDialog:
         ("incorrect_color", "Nota incorrecta")
     )
 
-    def __init__(self, parent, mapper, session):
+    def __init__(self, parent, mapper, session, initial_tab=None):
         self.mapper = mapper
         self.session = session
         self.settings = session.settings
@@ -40,32 +40,50 @@ class PianoSettingsDialog:
         self.width_canvas = None
         self.width_frame = None
         self._refreshing_tracks = False
+        self.notebook = None
+        self.audio_output_combo = None
+        self.audio_output_var = tk.StringVar()
+        self.audio_output_values = []
+        self.audio_enabled_var = tk.BooleanVar(value=self.settings.sound_enabled)
+        self.audio_muted_var = tk.BooleanVar(
+            value=getattr(self.settings, "audio_muted", False)
+        )
+        self.audio_volume_var = tk.DoubleVar(
+            value=float(getattr(self.settings, "audio_volume_percent", 100.0))
+        )
+        self._audio_tab = None
 
         self._build()
         self._refresh_midi()
         self._refresh_scene_choices()
+        self.select_tab(initial_tab)
         self.window.grab_set()
         self.window.focus_force()
 
     def _build(self):
         notebook = ttk.Notebook(self.window)
         notebook.pack(fill="both", expand=True, padx=10, pady=10)
+        self.notebook = notebook
 
         midi_tab = tk.Frame(notebook, bg="#202020")
         hand_tab = tk.Frame(notebook, bg="#202020")
         keyboard_tab = tk.Frame(notebook, bg="#202020")
         anticipation_tab = tk.Frame(notebook, bg="#202020")
+        audio_tab = tk.Frame(notebook, bg="#202020")
         mapping_tab = tk.Frame(notebook, bg="#202020")
         notebook.add(midi_tab, text="MIDI")
         notebook.add(hand_tab, text="Manos")
         notebook.add(keyboard_tab, text="Teclado")
         notebook.add(anticipation_tab, text="Anticipación")
+        notebook.add(audio_tab, text="Audio")
         notebook.add(mapping_tab, text="Mapping")
+        self._audio_tab = audio_tab
 
         self._build_midi_tab(midi_tab)
         self._build_hands_tab(hand_tab)
         self._build_keyboard_tab(keyboard_tab)
         self._build_anticipation_tab(anticipation_tab)
+        self._build_audio_tab(audio_tab)
         self._build_mapping_tab(mapping_tab)
 
         actions = tk.Frame(self.window, bg="#202020")
@@ -143,6 +161,11 @@ class PianoSettingsDialog:
             midi_actions,
             text="Eliminar archivo MIDI",
             command=self._delete_selected_midi
+        ).pack(side="left", padx=4)
+        tk.Button(
+            midi_actions,
+            text="Renombrar archivo MIDI",
+            command=self._rename_selected_midi
         ).pack(side="left", padx=4)
         self.track_list = tk.Listbox(
             parent,
@@ -222,6 +245,9 @@ class PianoSettingsDialog:
         parent.grid_columnconfigure(1, weight=1)
         self.show_names_var = tk.BooleanVar(value=self.settings.show_note_names)
         self.show_numbers_var = tk.BooleanVar(value=self.settings.show_midi_numbers)
+        self.progressive_upcoming_fill_var = tk.BooleanVar(
+            value=getattr(self.settings, "keyboard_progressive_upcoming_fill", True)
+        )
         self.notation_var = tk.StringVar(value=self.settings.note_notation)
         tk.Checkbutton(
             parent,
@@ -243,18 +269,27 @@ class PianoSettingsDialog:
             activebackground="#202020",
             activeforeground="white"
         ).grid(row=0, column=1, sticky="w", padx=6, pady=4)
-        self._label(parent, "Nomenclatura:", 1)
+        tk.Checkbutton(
+            parent,
+            text="Relleno progresivo en teclas próximas",
+            variable=self.progressive_upcoming_fill_var,
+            bg="#202020",
+            fg="white",
+            selectcolor="#111111",
+            activebackground="#202020",
+            activeforeground="white"
+        ).grid(row=1, column=0, columnspan=2, sticky="w", padx=6, pady=4)
+        self._label(parent, "Nomenclatura:", 2)
         ttk.Combobox(
             parent,
             textvariable=self.notation_var,
             values=("C", "DO"),
             state="readonly",
             width=10
-        ).grid(row=1, column=1, sticky="w", padx=6, pady=4)
-
-        self._label(parent, "Rango MIDI del teclado:", 2)
+        ).grid(row=2, column=1, sticky="w", padx=6, pady=4)
+        self._label(parent, "Rango MIDI del teclado:", 3)
         range_row = tk.Frame(parent, bg="#202020")
-        range_row.grid(row=2, column=1, sticky="w")
+        range_row.grid(row=3, column=1, sticky="w")
         self.keyboard_min_var = tk.IntVar(value=self.settings.keyboard_min_pitch)
         self.keyboard_max_var = tk.IntVar(value=self.settings.keyboard_max_pitch)
         ttk.Spinbox(
@@ -265,10 +300,10 @@ class PianoSettingsDialog:
             range_row, from_=0, to=127, textvariable=self.keyboard_max_var, width=6
         ).pack(side="left", padx=3)
 
-        self._label(parent, "Proporción horizontal por tecla:", 3)
+        self._label(parent, "Proporción horizontal por tecla:", 4)
         holder = tk.Frame(parent, bg="#202020")
-        holder.grid(row=4, column=0, columnspan=2, sticky="nsew", padx=6, pady=6)
-        parent.grid_rowconfigure(4, weight=1)
+        holder.grid(row=5, column=0, columnspan=2, sticky="nsew", padx=6, pady=6)
+        parent.grid_rowconfigure(5, weight=1)
         self.width_canvas = tk.Canvas(
             holder, bg="#202020", highlightthickness=0, height=280
         )
@@ -291,7 +326,7 @@ class PianoSettingsDialog:
         self._populate_key_widths()
 
         color_frame = tk.Frame(parent, bg="#202020")
-        color_frame.grid(row=5, column=0, columnspan=2, sticky="ew", padx=4, pady=4)
+        color_frame.grid(row=6, column=0, columnspan=2, sticky="ew", padx=4, pady=4)
         self.color_buttons = {}
         for index, (key, label) in enumerate(self.COLORS):
             button = tk.Button(
@@ -400,6 +435,110 @@ class PianoSettingsDialog:
             wraplength=600,
             justify="left"
         ).grid(row=3, column=0, columnspan=4, sticky="w", padx=6, pady=12)
+
+    def _build_audio_tab(self, parent):
+        parent.grid_columnconfigure(1, weight=1)
+        tk.Checkbutton(
+            parent,
+            text="Habilitar acompañamiento MIDI",
+            variable=self.audio_enabled_var,
+            bg="#202020",
+            fg="white",
+            selectcolor="#111111",
+            activebackground="#202020",
+            activeforeground="white"
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=6, pady=6)
+
+        self._label(parent, "Salida MIDI:", 1)
+        self.audio_output_combo = ttk.Combobox(
+            parent,
+            textvariable=self.audio_output_var,
+            state="readonly",
+            width=56
+        )
+        self.audio_output_combo.grid(row=1, column=1, sticky="ew", padx=6, pady=4)
+        tk.Button(
+            parent,
+            text="Actualizar salidas",
+            command=self._refresh_audio_outputs
+        ).grid(row=1, column=2, padx=6, pady=4)
+
+        tk.Checkbutton(
+            parent,
+            text="Mute",
+            variable=self.audio_muted_var,
+            bg="#202020",
+            fg="white",
+            selectcolor="#111111",
+            activebackground="#202020",
+            activeforeground="white"
+        ).grid(row=2, column=0, sticky="w", padx=6, pady=6)
+
+        self._label(parent, "Volumen (%):", 3)
+        ttk.Spinbox(
+            parent,
+            from_=0,
+            to=100,
+            increment=1,
+            textvariable=self.audio_volume_var,
+            width=10
+        ).grid(row=3, column=1, sticky="w", padx=6, pady=4)
+        tk.Label(
+            parent,
+            text=(
+                "0% silencia la reproducción. 100% conserva la velocidad original de cada nota. "
+                "La salida seleccionada se guarda aunque no esté disponible."
+            ),
+            bg="#202020",
+            fg="#cccccc",
+            wraplength=620,
+            justify="left"
+        ).grid(row=4, column=0, columnspan=3, sticky="w", padx=6, pady=10)
+        self._refresh_audio_outputs()
+
+    def _refresh_audio_outputs(self):
+        if self.audio_output_combo is None:
+            return
+        outputs = list(self.session.list_audio_outputs())
+        selected = str(getattr(self.settings, "audio_output_name", "") or "").strip()
+        values = ["Automática (predeterminada)"]
+        for name in outputs:
+            if self.session.is_probably_silent_audio_output(name):
+                values.append(f"{name} (reenvío)")
+            else:
+                values.append(name)
+        if selected and selected not in outputs:
+            values.append(f"{selected} (no disponible)")
+        self.audio_output_values = values
+        self.audio_output_combo["values"] = values
+        if selected and selected in outputs:
+            if self.session.is_probably_silent_audio_output(selected):
+                self.audio_output_var.set(f"{selected} (reenvío)")
+            else:
+                self.audio_output_var.set(selected)
+        elif selected:
+            self.audio_output_var.set(f"{selected} (no disponible)")
+        else:
+            self.audio_output_var.set("Automática (predeterminada)")
+
+    def _selected_audio_output_name(self):
+        raw = str(self.audio_output_var.get() or "").strip()
+        unavailable_suffix = " (no disponible)"
+        relay_suffix = " (reenvío)"
+        if not raw or raw == "Automática (predeterminada)":
+            return ""
+        if raw.endswith(unavailable_suffix):
+            return raw[:-len(unavailable_suffix)].strip()
+        if raw.endswith(relay_suffix):
+            return raw[:-len(relay_suffix)].strip()
+        return raw
+
+    def select_tab(self, tab_name):
+        if self.notebook is None:
+            return
+        target = str(tab_name or "").strip().lower()
+        if target == "audio" and self._audio_tab is not None:
+            self.notebook.select(self._audio_tab)
 
     def _populate_key_widths(self):
         for child in self.width_frame.winfo_children():
@@ -536,8 +675,18 @@ class PianoSettingsDialog:
         )
         if not path:
             return
+        suggested_name = os.path.basename(path)
+        target_name = simpledialog.askstring(
+            "Piano MIDI",
+            "Nombre del archivo en la biblioteca:",
+            initialvalue=suggested_name,
+            parent=self.window
+        )
+        if target_name is None:
+            return
+        target_name = target_name.strip() or suggested_name
         try:
-            self.session.import_midi(path)
+            self.session.import_midi(path, target_name=target_name)
             self._refresh_midi()
         except (OSError, ValueError) as error:
             messagebox.showerror("Piano MIDI", str(error), parent=self.window)
@@ -579,6 +728,33 @@ class PianoSettingsDialog:
             return
         try:
             self.session.delete_project_midi(midi_file)
+            self._refresh_midi()
+            self.mapper.redraw()
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Piano MIDI", str(error), parent=self.window)
+
+    def _rename_selected_midi(self):
+        midi_file = self._selected_project_midi()
+        if midi_file is None:
+            messagebox.showinfo(
+                "Piano MIDI",
+                "Seleccioná un archivo MIDI del proyecto.",
+                parent=self.window
+            )
+            return
+        suggested_name = os.path.basename(midi_file)
+        target_name = simpledialog.askstring(
+            "Piano MIDI",
+            "Nuevo nombre del archivo MIDI:",
+            initialvalue=suggested_name,
+            parent=self.window
+        )
+        if target_name is None:
+            return
+        target_name = target_name.strip() or suggested_name
+        try:
+            self.session.rename_project_midi(midi_file, target_name)
+            self.session.save_project()
             self._refresh_midi()
             self.mapper.redraw()
         except (OSError, ValueError) as error:
@@ -730,6 +906,11 @@ class PianoSettingsDialog:
                 left_max_pitch=int(self.left_max_var.get()),
                 show_note_names=bool(self.show_names_var.get()),
                 show_midi_numbers=bool(self.show_numbers_var.get()),
+                keyboard_progressive_upcoming_fill=bool(self.progressive_upcoming_fill_var.get()),
+                sound_enabled=bool(self.audio_enabled_var.get()),
+                audio_output_name=self._selected_audio_output_name(),
+                audio_muted=bool(self.audio_muted_var.get()),
+                audio_volume_percent=float(self.audio_volume_var.get()),
                 note_notation=self.notation_var.get(),
                 keyboard_min_pitch=int(self.keyboard_min_var.get()),
                 keyboard_max_pitch=int(self.keyboard_max_var.get()),
@@ -744,13 +925,14 @@ class PianoSettingsDialog:
                     for pitch, variable in self.key_width_vars.items()
                 }
             )
+            self.session.apply_audio_preferences()
             self.session.save_project()
             if not self.mapper.save_project(notify=False):
                 return
             self.mapper.redraw()
             if self.mapper.player_windows and not self.mapper.execution_mode:
                 self.mapper.show_edit_outputs()
-        except (OSError, TypeError, ValueError) as error:
+        except (OSError, TypeError, ValueError, RuntimeError) as error:
             messagebox.showerror("Piano MIDI", str(error), parent=self.window)
             return
         messagebox.showinfo(

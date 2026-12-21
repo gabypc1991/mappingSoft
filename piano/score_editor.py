@@ -6,13 +6,13 @@ from piano.score_model import (
     MEASURES_PER_SYSTEM,
     NOTE_TYPE_MAP,
     NOTE_TYPES,
-    SYSTEMS_PER_PAGE,
     beats_per_measure,
     beats_per_page,
     copy_score,
     default_score,
     sanitize_score,
-    score_summary
+    score_summary,
+    systems_per_page
 )
 
 
@@ -21,6 +21,7 @@ _NATURAL_PITCHES = [
     if pitch % 12 in (0, 2, 4, 5, 7, 9, 11)
 ]
 _NATURAL_INDEX = {pitch: index for index, pitch in enumerate(_NATURAL_PITCHES)}
+OFICIO_PAGE_ASPECT = 216.0 / 330.0
 
 
 def _pitch_from_steps(base_pitch, steps):
@@ -124,15 +125,23 @@ class ScoreEditorDialog:
         tk.Button(actions, text="Cancelar", command=self.close).pack(side="right", padx=4)
 
     def _page_count(self):
+        explicit = self.score.get("page_count", 1)
+        try:
+            pages = max(1, int(explicit))
+        except (TypeError, ValueError):
+            pages = 1
         events = self.score.get("events", [])
         if not events:
-            return 1
-        return max(1, max(event.get("page", 0) for event in events) + 1)
+            return pages
+        return max(pages, max(event.get("page", 0) for event in events) + 1)
 
     def _refresh_page_controls(self):
         pages = self._page_count()
         self.current_page = max(0, min(self.current_page, pages - 1))
-        self.page_label.configure(text=f"Hoja {self.current_page + 1} de {pages} (6 sistemas)")
+        systems = systems_per_page(self.score)
+        self.page_label.configure(
+            text=f"Hoja {self.current_page + 1} de {pages} ({systems} sistemas)"
+        )
 
     def prev_page(self):
         self.current_page = max(0, self.current_page - 1)
@@ -145,7 +154,9 @@ class ScoreEditorDialog:
         self.redraw()
 
     def add_page(self):
-        self.current_page = self._page_count()
+        next_page = self._page_count() + 1
+        self.score["page_count"] = next_page
+        self.current_page = next_page - 1
         self._refresh_page_controls()
         self.redraw()
 
@@ -187,12 +198,13 @@ class ScoreEditorDialog:
     def _event_visual_position(self, event):
         signature = self._time_signature()
         measure_beats = beats_per_measure(signature)
+        systems = systems_per_page(self.score)
         beats_in_system = measure_beats * MEASURES_PER_SYSTEM
         events_page = int(event.get("page", 0))
         if events_page != self.current_page:
             return None
         system = int(event.get("start_beat", 0.0) // beats_in_system)
-        if system < 0 or system >= SYSTEMS_PER_PAGE:
+        if system < 0 or system >= systems:
             return None
         if system >= len(self.canvas_geometry):
             return None
@@ -215,31 +227,61 @@ class ScoreEditorDialog:
         self.canvas_geometry = []
         width = max(760, self.canvas.winfo_width())
         height = max(500, self.canvas.winfo_height())
-        top = 32
-        bottom = height - 20
-        system_height = (bottom - top) / SYSTEMS_PER_PAGE
+        systems = systems_per_page(self.score)
+        pad = 18
+        available_width = max(240.0, width - 2 * pad)
+        available_height = max(240.0, height - 2 * pad)
+        page_width = min(available_width, available_height * OFICIO_PAGE_ASPECT)
+        page_height = page_width / OFICIO_PAGE_ASPECT
+        if page_height > available_height:
+            page_height = available_height
+            page_width = page_height * OFICIO_PAGE_ASPECT
+        page_left = (width - page_width) / 2.0
+        page_top = (height - page_height) / 2.0
+        page_right = page_left + page_width
+        page_bottom = page_top + page_height
+        self.canvas.create_rectangle(
+            0, 0, width, height,
+            fill="#dbe2ea",
+            outline=""
+        )
+        self.canvas.create_rectangle(
+            page_left,
+            page_top,
+            page_right,
+            page_bottom,
+            fill="white",
+            outline="#999999",
+            width=1
+        )
+
+        top = page_top + max(26, page_height * 0.06)
+        bottom = page_bottom - max(18, page_height * 0.04)
+        system_height = (bottom - top) / systems
         signature = self._time_signature()
         measure_beats = beats_per_measure(signature)
         beats_in_system = measure_beats * MEASURES_PER_SYSTEM
 
         self.canvas.create_text(
-            width / 2,
-            16,
+            page_left + page_width / 2.0,
+            page_top + 14,
             text=f"{self.name_var.get().strip() or 'Partitura'} - Tempo {self.tempo_var.get()} - Compás {signature[0]}/{signature[1]}",
             fill="#333333",
             font=("Arial", 11, "bold")
         )
 
-        for index in range(SYSTEMS_PER_PAGE):
+        x_left = page_left + max(64, page_width * 0.1)
+        x_right = page_right - max(24, page_width * 0.04)
+        clef_gap_factor = 2.8
+
+        for index in range(systems):
             y0 = top + index * system_height
             y1 = y0 + system_height - 6
-            line_spacing = max(8, min(12, (y1 - y0) / 16.0))
-            x_left = 80
-            x_right = width - 32
+            line_spacing = max(4.0, min(12.0, (y1 - y0) / 12.6))
 
-            treble_top = y0 + line_spacing
+            treble_top = y0 + line_spacing * 0.8
             treble_bottom = treble_top + 4 * line_spacing
-            bass_top = treble_bottom + 3 * line_spacing
+            bass_top = treble_bottom + clef_gap_factor * line_spacing
             bass_bottom = bass_top + 4 * line_spacing
             divider = (treble_bottom + bass_top) / 2.0
             for line_index in range(5):
@@ -255,7 +297,13 @@ class ScoreEditorDialog:
                 color = "#7a7a7a" if beat_index % int(max(1, measure_beats)) == 0 else "#d2d2d2"
                 self.canvas.create_line(x, treble_top, x, bass_bottom, fill=color, dash=() if color == "#7a7a7a" else (2, 3))
 
-            self.canvas.create_text(35, divider, text=f"S{index + 1}", fill="#666666", font=("Arial", 9, "bold"))
+            self.canvas.create_text(
+                page_left + 24,
+                divider,
+                text=f"S{index + 1}",
+                fill="#666666",
+                font=("Arial", 9, "bold")
+            )
             self.canvas_geometry.append({
                 "top": y0,
                 "bottom": y1,
@@ -336,6 +384,8 @@ class ScoreEditorDialog:
             "name": name,
             "tempo": tempo,
             "time_signature": self._time_signature(),
+            "systems_per_page": systems_per_page(self.score),
+            "page_count": self._page_count(),
             "key_signature": "C",
             "events": self.score.get("events", [])
         })

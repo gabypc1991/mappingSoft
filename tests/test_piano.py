@@ -1,10 +1,13 @@
 import json
+import io
 import os
 import struct
+import sys
 import tempfile
 import time
 import unittest
 import threading
+import urllib.parse
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -14,7 +17,7 @@ import main
 from piano.midi_engine import MidiEngine
 from piano.midi_manager import MidiFormatError, load_midi_file
 from piano.midi_manager import MidiNote
-from piano.midi_audio import MidiAudio
+from piano.midi_audio import MidiAudio, LinuxMidiOutput, default_output_factory
 from piano.piano_module import PianoSession
 from piano.piano_renderer import render_keyboard
 from piano.piano_settings import PianoSettings
@@ -139,6 +142,70 @@ class MidiAudioTests(unittest.TestCase):
                 session.stop()
             self.assertTrue(output.wait_for(("close",)))
 
+    def test_default_output_factory_uses_linux_backend_on_linux(self):
+        with patch("piano.midi_audio.sys.platform", "linux"):
+            self.assertIs(default_output_factory(), LinuxMidiOutput)
+
+    def test_linux_output_can_send_and_reset_notes(self):
+        sent = []
+        closed = []
+
+        class FakePort:
+            def send(self, message):
+                sent.append(message)
+
+            def close(self):
+                closed.append(True)
+
+        fake_mido = SimpleNamespace(
+            get_output_names=lambda: ["Salida Virtual"],
+            open_output=lambda name, autoreset=False: FakePort(),
+            Message=lambda kind, **kwargs: {"type": kind, **kwargs}
+        )
+
+        with patch("piano.midi_audio.sys.platform", "linux"), patch.dict(sys.modules, {"mido": fake_mido}):
+            output = LinuxMidiOutput()
+            output.send(0, 60, 90)
+            output.reset()
+            output.close()
+
+        self.assertIn({"type": "note_on", "channel": 0, "note": 60, "velocity": 90}, sent)
+        self.assertTrue(any(event.get("type") == "control_change" for event in sent))
+        self.assertEqual(len(closed), 1)
+
+    def test_linux_output_auto_skips_midi_through_when_possible(self):
+        opened_names = []
+
+        class FakePort:
+            def send(self, _message):
+                return None
+
+            def close(self):
+                return None
+
+        fake_mido = SimpleNamespace(
+            get_output_names=lambda: ["Midi Through:Midi Through Port-0 14:0", "Fluidsynth virtual"],
+            open_output=lambda name, autoreset=False: (opened_names.append(name) or FakePort()),
+            Message=lambda kind, **kwargs: {"type": kind, **kwargs}
+        )
+
+        with patch("piano.midi_audio.sys.platform", "linux"), patch.dict(sys.modules, {"mido": fake_mido}):
+            output = LinuxMidiOutput()
+            output.close()
+
+        self.assertEqual(opened_names[0], "Fluidsynth virtual")
+
+    def test_linux_output_reports_error_when_only_midi_through_exists(self):
+        fake_mido = SimpleNamespace(
+            get_output_names=lambda: ["Midi Through:Midi Through Port-0 14:0"],
+            open_output=lambda name, autoreset=False: None,
+            Message=lambda kind, **kwargs: {"type": kind, **kwargs}
+        )
+
+        with patch("piano.midi_audio.sys.platform", "linux"), patch.dict(sys.modules, {"mido": fake_mido}):
+            with self.assertRaisesRegex(RuntimeError, "Solo se detectó una salida MIDI de reenvío"):
+                LinuxMidiOutput()
+
 
 class MidiManagerTests(unittest.TestCase):
     def setUp(self):
@@ -161,6 +228,13 @@ class MidiManagerTests(unittest.TestCase):
         self.assertAlmostEqual(midi.notes[2].start, 1)
         self.assertAlmostEqual(midi.notes[2].end, 2)
         self.assertAlmostEqual(midi.duration, 3)
+        self.assertGreaterEqual(len(midi.tempo_map), 2)
+        self.assertAlmostEqual(midi.tempo_map[0][0], 0.0, places=6)
+        self.assertAlmostEqual(midi.tempo_map[0][1], 0.0, places=6)
+        self.assertAlmostEqual(midi.tempo_map[0][2], 120.0, places=6)
+        self.assertAlmostEqual(midi.tempo_map[1][0], 1.0, places=6)
+        self.assertAlmostEqual(midi.tempo_map[1][1], 2.0, places=6)
+        self.assertAlmostEqual(midi.tempo_map[1][2], 60.0, places=6)
 
     def test_rejects_truncated_file(self):
         broken = os.path.join(self.directory.name, "broken.mid")
@@ -216,6 +290,15 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             "left_max_pitch": 127,
             "anticipation_seconds": 100,
             "keyboard_entry_zone_eighths": 99,
+            "white_key_width_offset_percent": -999,
+            "black_key_width_offset_percent": 999,
+            "keyboard_progressive_upcoming_fill": "si",
+            "audio_muted": "si",
+            "audio_volume_percent": 999,
+            "audio_output_name": 123,
+            "metronome_enabled": "si",
+            "metronome_subdivision": "invalid",
+            "score_note_duration_line_enabled": "si",
             "manual_hands": {"60": "left", "128": "right", "bad": "left"},
             "key_widths": {"60": 5, "61": 0.5, "bad": 1},
             "left_color": "invalid"
@@ -224,6 +307,15 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         self.assertEqual(settings.left_max_pitch, 120)
         self.assertEqual(settings.anticipation_seconds, 30)
         self.assertEqual(settings.keyboard_entry_zone_eighths, 7)
+        self.assertEqual(settings.white_key_width_offset_percent, -50.0)
+        self.assertEqual(settings.black_key_width_offset_percent, 50.0)
+        self.assertTrue(settings.keyboard_progressive_upcoming_fill)
+        self.assertFalse(settings.audio_muted)
+        self.assertEqual(settings.audio_volume_percent, 100.0)
+        self.assertEqual(settings.audio_output_name, "")
+        self.assertFalse(settings.metronome_enabled)
+        self.assertEqual(settings.metronome_subdivision, "quarter")
+        self.assertFalse(settings.score_note_duration_line_enabled)
         self.assertEqual(settings.manual_hands, {"60": "left"})
         self.assertEqual(settings.key_widths, {"61": 0.5})
         self.assertEqual(settings.left_color, "#ff9f43")
@@ -261,9 +353,13 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             self.assertEqual(len(midi_files), 2)
             session.use_project_midi(midi_files[0])
             self.assertEqual(session.settings.midi_file, midi_files[0])
-            session.delete_project_midi(midi_files[0])
+            renamed = session.rename_project_midi(midi_files[0], "renombrado.mid")
+            self.assertEqual(renamed, "assets/midi/renombrado.mid")
+            self.assertEqual(session.settings.midi_file, renamed)
+            self.assertIn(renamed, session.list_project_midis())
+            session.delete_project_midi(renamed)
             remaining = session.list_project_midis()
-            self.assertNotIn(midi_files[0], remaining)
+            self.assertNotIn(renamed, remaining)
             self.assertEqual(len(remaining), 1)
             session.use_project_midi(remaining[0])
             self.assertTrue(session.loaded)
@@ -272,6 +368,9 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             session = PianoSession(directory)
             created = session.create_score("Ejercicio 1")
+            self.assertEqual(created.get("systems_per_page"), 5)
+            self.assertEqual(created.get("page_count"), 1)
+            created["page_count"] = 2
             created["tempo"] = 120
             created["time_signature"] = [4, 4]
             created["events"] = [{
@@ -295,8 +394,201 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             session.save_project()
             restored = PianoSession(directory)
             self.assertTrue(restored.loaded)
+            restored_score = restored.get_score(created["id"])
+            self.assertEqual(restored_score.get("page_count"), 2)
             self.assertEqual(restored.get_state()["source_mode"], "score")
             self.assertEqual(restored.get_state()["source_name"], "Ejercicio 1")
+
+    def test_score_catalog_exposes_five_systems_default(self):
+        session = PianoSession()
+        catalog = session.score_catalog()
+        self.assertEqual(catalog["defaults"]["systems_per_page"], 5)
+
+    def test_create_score_from_midi_uses_only_selected_tracks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = os.path.join(directory, "source.mid")
+            with open(source, "wb") as target:
+                target.write(_midi_fixture())
+            session = PianoSession(directory)
+            session.import_midi(source)
+            midi_reference = session.settings.midi_file
+
+            session.set_tracks([0])
+            with self.assertRaisesRegex(ValueError, "no contienen notas"):
+                session.create_score_from_midi(midi_reference)
+
+            session.set_tracks([1])
+            score = session.create_score_from_midi(midi_reference)
+            self.assertGreater(len(score["events"]), 0)
+            self.assertEqual(score["name"], "source")
+            self.assertEqual(session.get_state()["source_mode"], "score")
+            self.assertEqual(session.get_state()["active_score_id"], score["id"])
+            note_events = [event for event in score["events"] if event.get("pitch") is not None]
+            rest_events = [event for event in score["events"] if event.get("pitch") is None]
+            self.assertTrue(all(event["pitch"] in (60, 64) for event in note_events))
+            self.assertGreater(len(rest_events), 0)
+            self.assertTrue(all(isinstance(event.get("stem_down"), bool) for event in note_events))
+
+    def test_score_clef_fields_are_persisted_and_sanitized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = PianoSession(directory)
+            created = session.create_score("Claves")
+            created["upper_clef"] = "do"
+            created["lower_clef"] = "sol"
+            updated = session.update_score(created)
+            self.assertEqual(updated["upper_clef"], "do")
+            self.assertEqual(updated["lower_clef"], "sol")
+            session.save_project()
+
+            restored = PianoSession(directory)
+            score = restored.get_score(created["id"])
+            self.assertEqual(score["upper_clef"], "do")
+            self.assertEqual(score["lower_clef"], "sol")
+            self.assertEqual(
+                sorted(restored.score_catalog()["clef_options"]),
+                ["do", "fa", "sol"]
+            )
+
+            score["upper_clef"] = "INVALIDA"
+            score["lower_clef"] = ""
+            sanitized = restored.update_score(score)
+            self.assertEqual(sanitized["upper_clef"], "sol")
+            self.assertEqual(sanitized["lower_clef"], "fa")
+
+    def test_state_exposes_score_highlight_colors(self):
+        session = PianoSession()
+        session.settings.update(
+            left_upcoming_color="#112233",
+            left_active_color="#223344",
+            right_upcoming_color="#334455",
+            right_active_color="#445566",
+            keyboard_entry_zone_eighths=6,
+            score_symbol_size_offset_percent=12.3,
+            score_note_duration_line_enabled=True
+        )
+        state = session.get_state()
+        self.assertEqual(
+            state["score_highlight_colors"],
+            {
+                "left_upcoming_color": "#112233",
+                "left_active_color": "#223344",
+                "right_upcoming_color": "#334455",
+                "right_active_color": "#445566"
+            }
+        )
+        self.assertEqual(state["keyboard_entry_zone_eighths"], 6)
+        self.assertAlmostEqual(state["score_symbol_size_offset_percent"], 12.3, places=6)
+        self.assertTrue(state["score_note_duration_line_enabled"])
+        self.assertIn("start_delay_remaining", state)
+        self.assertGreaterEqual(state["start_delay_remaining"], 0.0)
+
+    def test_metronome_audio_is_independent_from_sound_toggle(self):
+        session = PianoSession()
+        session._rebuild_schedule((MidiNote(60, 0.0, 1.0, 80, 0, 0),))
+        session.engine = SimpleNamespace(
+            current_time=lambda: 0.01,
+            playing=True,
+            speed=1.0,
+            duration=1.0
+        )
+        session.settings.update(
+            sound_enabled=False,
+            metronome_enabled=True,
+            metronome_subdivision="quarter",
+            audio_muted=False,
+            audio_volume_percent=100.0
+        )
+        snapshot_without_sound = session._audio_snapshot()
+        self.assertTrue(any(note.track == -1000 for note in snapshot_without_sound))
+        self.assertFalse(any(note.track == 0 for note in snapshot_without_sound))
+
+        session.settings.update(sound_enabled=True)
+        snapshot_with_sound = session._audio_snapshot()
+        self.assertTrue(any(note.track == -1000 for note in snapshot_with_sound))
+        self.assertTrue(any(note.track == 0 for note in snapshot_with_sound))
+
+    def test_metronome_uses_midi_tempo_map_when_source_is_midi(self):
+        session = PianoSession()
+        session.source_mode = "midi"
+        session.midi_file = SimpleNamespace(
+            tempo_map=((0.0, 0.0, 100.0),),
+            tracks=(),
+            notes=(),
+            duration=10.0,
+            path=""
+        )
+        session.engine = SimpleNamespace(
+            current_time=lambda: 0.6,
+            playing=True,
+            speed=1.0,
+            duration=10.0
+        )
+        session.settings.update(
+            sound_enabled=False,
+            metronome_enabled=True,
+            metronome_subdivision="quarter",
+            audio_muted=False,
+            audio_volume_percent=100.0
+        )
+        snapshot = session._audio_snapshot()
+        self.assertTrue(any(note.track == -1000 for note in snapshot))
+
+    def test_countdown_keeps_initial_start_pitches_lit(self):
+        session = PianoSession()
+        session.settings.update(keyboard_min_pitch=21, keyboard_max_pitch=108)
+        with session._lock:
+            session._start_note_pitches = (21, 24)
+            session._start_delay_total_seconds = 5.0
+            lit = session._countdown_lit_keyboard_pitches_unlocked(0.01)
+        self.assertIn(21, lit["lit"])
+        self.assertIn(24, lit["lit"])
+        self.assertIn(21, lit["initial"])
+        self.assertIn(24, lit["initial"])
+
+    def test_state_returns_quickly_even_when_schedule_lock_is_busy(self):
+        session = PianoSession()
+        session._state_meta_cache = {
+            "loaded": False,
+            "source_mode": "score",
+            "source_name": "Ensayo",
+            "active_score_id": "abc",
+            "scores_count": 1,
+            "sound_requested": True,
+            "load_warning": "",
+            "score_highlight_colors": {
+                "left_upcoming_color": "#112233",
+                "left_active_color": "#223344",
+                "right_upcoming_color": "#334455",
+                "right_active_color": "#445566"
+            }
+        }
+        session.engine = MidiEngine(5.0)
+        session.engine.set_speed(1.5)
+        session.engine.play()
+        lock_ready = threading.Event()
+        release_lock = threading.Event()
+
+        def hold_schedule_lock():
+            with session._lock:
+                lock_ready.set()
+                release_lock.wait(timeout=1.0)
+
+        worker = threading.Thread(target=hold_schedule_lock)
+        worker.start()
+        self.assertTrue(lock_ready.wait(timeout=1.0))
+        try:
+            started = time.perf_counter()
+            state = session.get_state()
+            elapsed = time.perf_counter() - started
+            self.assertLess(elapsed, 0.05)
+            self.assertTrue(state["playing"])
+            self.assertEqual(state["source_mode"], "score")
+            self.assertEqual(state["source_name"], "Ensayo")
+            self.assertEqual(state["speed"], 1.5)
+        finally:
+            release_lock.set()
+            worker.join(timeout=1.0)
+            session.stop()
 
     def test_schedule_tracks_active_and_upcoming_notes_after_seek(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -422,6 +714,49 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         self.assertEqual(scene.faces[0].content_source, "piano_anticipation")
         self.assertIsNone(scene.faces[1].content_source)
 
+    def test_selected_face_move_is_clamped_inside_scene(self):
+        mapper = VideoMapper.__new__(VideoMapper)
+        scene = Scene()
+        face = Face(points=[[10, 10], [20, 10], [20, 20], [10, 20]])
+        scene.faces.append(face)
+        mapper.current_scene = scene
+        mapper.selected_face = face
+        mapper.get_scene_space = lambda _scene: (40, 30)
+
+        VideoMapper.move_selected_face_within_scene(mapper, 5, 6)
+        self.assertEqual(face.points, [[15, 16], [25, 16], [25, 26], [15, 26]])
+
+        VideoMapper.move_selected_face_within_scene(mapper, 100, 100)
+        self.assertEqual(max(point[0] for point in face.points), 39)
+        self.assertEqual(max(point[1] for point in face.points), 29)
+
+        VideoMapper.move_selected_face_within_scene(mapper, -100, -100)
+        self.assertEqual(min(point[0] for point in face.points), 0)
+        self.assertEqual(min(point[1] for point in face.points), 0)
+
+    def test_web_control_cursor_is_hidden_only_while_active(self):
+        mapper = VideoMapper.__new__(VideoMapper)
+
+        class FakeWidget:
+            def __init__(self):
+                self.cursor = "arrow"
+
+            def configure(self, **kwargs):
+                self.cursor = kwargs.get("cursor", self.cursor)
+
+        window = FakeWidget()
+        canvas = FakeWidget()
+
+        mapper.web_control_active = True
+        VideoMapper.apply_web_control_cursor(mapper, window, canvas)
+        self.assertEqual(window.cursor, "none")
+        self.assertEqual(canvas.cursor, "none")
+
+        mapper.web_control_active = False
+        VideoMapper.apply_web_control_cursor(mapper, window, canvas)
+        self.assertEqual(window.cursor, "")
+        self.assertEqual(canvas.cursor, "")
+
     def test_startup_web_server_starts_silently_on_single_screen(self):
         mapper = VideoMapper.__new__(VideoMapper)
         mapper.available_screens = [{"name": "Pantalla 1"}]
@@ -434,7 +769,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         )
         with patch.object(main, "AUTO_START_WEB_SERVER_ON_STARTUP", True), patch.object(
             main, "AUTO_TAKE_WEB_CONTROL_ON_STARTUP", False
-        ):
+        ), patch.object(main.sys, "platform", "win32"):
             VideoMapper.bootstrap_startup_web_server(mapper)
         self.assertEqual(server_calls, [False])
         self.assertEqual(after_calls, [])
@@ -451,10 +786,89 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         )
         with patch.object(main, "AUTO_START_WEB_SERVER_ON_STARTUP", True), patch.object(
             main, "AUTO_TAKE_WEB_CONTROL_ON_STARTUP", True
-        ):
+        ), patch.object(main.sys, "platform", "win32"):
             VideoMapper.bootstrap_startup_web_server(mapper)
         self.assertEqual(server_calls, [False])
         self.assertEqual(after_calls, [(0, mapper.enter_web_control)])
+
+    def test_startup_web_control_is_scheduled_on_linux_single_screen(self):
+        mapper = VideoMapper.__new__(VideoMapper)
+        mapper.available_screens = [{"name": "Pantalla 1"}]
+        server_calls = []
+        after_calls = []
+        mapper.start_web_server = lambda notify=True: server_calls.append(notify)
+        mapper.enter_web_control = lambda: None
+        mapper.root = SimpleNamespace(
+            after=lambda delay, callback: after_calls.append((delay, callback))
+        )
+        with patch.object(main, "AUTO_START_WEB_SERVER_ON_STARTUP", True), patch.object(
+            main, "AUTO_TAKE_WEB_CONTROL_ON_STARTUP", False
+        ), patch.object(main.sys, "platform", "linux"):
+            VideoMapper.bootstrap_startup_web_server(mapper)
+        self.assertEqual(server_calls, [False])
+        self.assertEqual(after_calls, [(0, mapper.enter_web_control)])
+
+    def test_startup_project_manager_is_not_scheduled_on_linux_single_screen(self):
+        mapper = VideoMapper.__new__(VideoMapper)
+        mapper.available_screens = [{"name": "Pantalla 1"}]
+        after_calls = []
+        loaded_projects = []
+        refreshed = []
+        mapper.root = SimpleNamespace(
+            after=lambda delay, callback: after_calls.append((delay, callback))
+        )
+        mapper.get_last_opened_project_dir = lambda: ""
+        mapper.load_project_by_dir = lambda path: loaded_projects.append(path)
+        mapper.refresh_desktop_ui = lambda: refreshed.append(True)
+        with patch.object(main.sys, "platform", "linux"):
+            VideoMapper.bootstrap_startup_project_selection(mapper)
+        self.assertEqual(after_calls, [])
+        self.assertEqual(loaded_projects, [])
+        self.assertEqual(refreshed, [])
+
+    def test_startup_autoloads_last_project_on_linux_single_screen(self):
+        mapper = VideoMapper.__new__(VideoMapper)
+        mapper.available_screens = [{"name": "Pantalla 1"}]
+        after_calls = []
+        loaded_projects = []
+        refreshed = []
+        expected_project = r"C:\projects\mappingSoft\proyectos\Demo"
+        mapper.root = SimpleNamespace(
+            after=lambda delay, callback: after_calls.append((delay, callback))
+        )
+        mapper.get_last_opened_project_dir = lambda: expected_project
+        mapper.load_project_by_dir = lambda path: loaded_projects.append(path)
+        mapper.refresh_desktop_ui = lambda: refreshed.append(True)
+        with patch.object(main.sys, "platform", "linux"):
+            VideoMapper.bootstrap_startup_project_selection(mapper)
+        self.assertEqual(after_calls, [])
+        self.assertEqual(loaded_projects, [expected_project])
+        self.assertEqual(refreshed, [True])
+
+    def test_startup_project_manager_is_scheduled_on_non_linux(self):
+        mapper = VideoMapper.__new__(VideoMapper)
+        mapper.available_screens = [{"name": "Pantalla 1"}]
+        after_calls = []
+        mapper.root = SimpleNamespace(
+            after=lambda delay, callback: after_calls.append((delay, callback))
+        )
+        mapper.show_desktop_project_manager = lambda startup=False: True
+        with patch.object(main.sys, "platform", "win32"):
+            VideoMapper.bootstrap_startup_project_selection(mapper)
+        self.assertEqual(len(after_calls), 1)
+        self.assertEqual(after_calls[0][0], 150)
+
+    def test_last_opened_project_persistence_roundtrip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mapper = VideoMapper.__new__(VideoMapper)
+            mapper.get_user_documents_dir = lambda: directory
+            mapper.projects_root_dir = os.path.join(directory, "mappingSoft", "proyectos")
+            os.makedirs(mapper.projects_root_dir, exist_ok=True)
+            project_dir = os.path.join(mapper.projects_root_dir, "Demo")
+            os.makedirs(project_dir, exist_ok=True)
+            VideoMapper.set_last_opened_project_dir(mapper, project_dir)
+            loaded = VideoMapper.get_last_opened_project_dir(mapper)
+            self.assertEqual(os.path.normcase(loaded), os.path.normcase(os.path.abspath(project_dir)))
 
     def test_existing_mapping_project_without_piano_fields_still_loads(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -534,7 +948,8 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         highlighted = render_keyboard(
             120, 40, [MidiNote(60, 2.9, 3.3, 80, 0, 0)], 0.0, settings, show_keys=False
         )
-        self.assertEqual(tuple(highlighted[20, 60]), (0, 255, 0))
+        self.assertEqual(tuple(highlighted[0, 60]), (0, 255, 0))
+        self.assertEqual(tuple(highlighted[20, 60]), (0, 0, 0))
         settings.update(keyboard_entry_zone_eighths=6)
         hidden = render_keyboard(
             120, 40, [MidiNote(60, 1.1, 1.3, 80, 0, 0)], 0.0, settings, show_keys=False
@@ -543,7 +958,119 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         highlighted = render_keyboard(
             120, 40, [MidiNote(60, 0.9, 1.3, 80, 0, 0)], 0.0, settings, show_keys=False
         )
-        self.assertEqual(tuple(highlighted[20, 60]), (0, 255, 0))
+        self.assertEqual(tuple(highlighted[0, 60]), (0, 255, 0))
+        self.assertEqual(tuple(highlighted[20, 60]), (0, 0, 0))
+
+    def test_keyboard_upcoming_fill_can_be_progressive_or_full(self):
+        settings = PianoSettings({
+            "keyboard_min_pitch": 60,
+            "keyboard_max_pitch": 60,
+            "left_max_pitch": 60,
+            "left_upcoming_color": "#00ff00",
+            "anticipation_seconds": 4.0,
+            "anticipation_scale": 1.0,
+            "keyboard_entry_zone_eighths": 2
+        })
+        note = MidiNote(60, 2.9, 3.4, 80, 0, 0)
+        progressive = render_keyboard(120, 40, [note], 0.0, settings, show_keys=False)
+        self.assertEqual(tuple(progressive[0, 60]), (0, 255, 0))
+        self.assertEqual(tuple(progressive[20, 60]), (0, 0, 0))
+        settings.update(keyboard_progressive_upcoming_fill=False)
+        full = render_keyboard(120, 40, [note], 0.0, settings, show_keys=False)
+        self.assertEqual(tuple(full[20, 60]), (0, 255, 0))
+
+    def test_keyboard_width_ratio_applies_global_white_and_black_offsets(self):
+        from piano import piano_renderer
+
+        settings = PianoSettings({
+            "white_key_width_offset_percent": 10.0,
+            "black_key_width_offset_percent": -20.0,
+            "key_widths": {"60": 1.1, "61": 0.9}
+        })
+        self.assertAlmostEqual(piano_renderer._width_ratio(settings, 60), 1.21, places=6)
+        self.assertAlmostEqual(piano_renderer._width_ratio(settings, 61), 0.72, places=6)
+
+    def test_keyboard_selected_key_highlight_is_editor_only(self):
+        settings = PianoSettings({
+            "keyboard_min_pitch": 60,
+            "keyboard_max_pitch": 60,
+            "show_note_names": False,
+            "show_midi_numbers": False
+        })
+        editor_frame = render_keyboard(
+            120, 40, [], 0.0, settings, show_keys=True, highlight_pitches=[60]
+        )
+        editor_colors = {tuple(int(value) for value in pixel) for pixel in editor_frame.reshape(-1, 3)}
+        self.assertIn((255, 255, 0), editor_colors)
+        playback_frame = render_keyboard(
+            120, 40, [], 0.0, settings, show_keys=False, highlight_pitches=[60]
+        )
+        self.assertFalse(np.any(playback_frame))
+
+    def test_keyboard_selected_key_highlight_adds_fill_in_editor(self):
+        settings = PianoSettings({
+            "keyboard_min_pitch": 60,
+            "keyboard_max_pitch": 60,
+            "show_note_names": False,
+            "show_midi_numbers": False
+        })
+        plain = render_keyboard(120, 40, [], 0.0, settings, show_keys=True)
+        highlighted = render_keyboard(
+            120, 40, [], 0.0, settings, show_keys=True, highlight_pitches=[60]
+        )
+        self.assertNotEqual(tuple(plain[20, 60]), tuple(highlighted[20, 60]))
+
+    def test_white_key_width_grows_from_fixed_left_edge(self):
+        baseline = PianoSettings({
+            "keyboard_min_pitch": 60,
+            "keyboard_max_pitch": 64,
+            "left_max_pitch": 127,
+            "left_active_color": "#00ff00",
+            "show_note_names": False,
+            "show_midi_numbers": False
+        })
+        widened = PianoSettings({
+            "keyboard_min_pitch": 60,
+            "keyboard_max_pitch": 64,
+            "left_max_pitch": 127,
+            "left_active_color": "#00ff00",
+            "show_note_names": False,
+            "show_midi_numbers": False,
+            "key_widths": {"62": 1.5}
+        })
+        note = MidiNote(62, 0.0, 1.0, 80, 0, 0)
+        baseline_frame = render_keyboard(500, 100, [note], 0.5, baseline, show_keys=False)
+        widened_frame = render_keyboard(500, 100, [note], 0.5, widened, show_keys=False)
+        baseline_columns = np.where(np.all(baseline_frame[40] == (0, 255, 0), axis=1))[0]
+        widened_columns = np.where(np.all(widened_frame[40] == (0, 255, 0), axis=1))[0]
+        self.assertEqual(int(baseline_columns[0]), int(widened_columns[0]))
+        self.assertGreater(int(widened_columns[-1]), int(baseline_columns[-1]))
+
+    def test_black_key_width_grows_from_fixed_left_edge(self):
+        baseline = PianoSettings({
+            "keyboard_min_pitch": 60,
+            "keyboard_max_pitch": 64,
+            "left_max_pitch": 127,
+            "left_active_color": "#00ff00",
+            "show_note_names": False,
+            "show_midi_numbers": False
+        })
+        widened = PianoSettings({
+            "keyboard_min_pitch": 60,
+            "keyboard_max_pitch": 64,
+            "left_max_pitch": 127,
+            "left_active_color": "#00ff00",
+            "show_note_names": False,
+            "show_midi_numbers": False,
+            "key_widths": {"61": 1.5}
+        })
+        note = MidiNote(61, 0.0, 1.0, 80, 0, 0)
+        baseline_frame = render_keyboard(500, 100, [note], 0.5, baseline, show_keys=False)
+        widened_frame = render_keyboard(500, 100, [note], 0.5, widened, show_keys=False)
+        baseline_columns = np.where(np.all(baseline_frame[30] == (0, 255, 0), axis=1))[0]
+        widened_columns = np.where(np.all(widened_frame[30] == (0, 255, 0), axis=1))[0]
+        self.assertEqual(int(baseline_columns[0]), int(widened_columns[0]))
+        self.assertGreater(int(widened_columns[-1]), int(baseline_columns[-1]))
 
     def test_keyboard_uses_per_hand_active_and_upcoming_colors(self):
         settings = PianoSettings({
@@ -581,6 +1108,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             mapper.execution_mode = True
             mapper.piano_dialog = None
             mapper.redraw = lambda: None
+            mapper.piano_start_delay_seconds = lambda: 0.12
             mapper.piano_command("seek", 3)
             self.assertFalse(session.get_state()["playing"])
             for role in ("piano_keyboard", "piano_anticipation"):
@@ -596,9 +1124,38 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             mapper.piano_command("speed", 1.5)
             self.assertFalse(session.get_state()["playing"])
             self.assertEqual(session.get_state()["speed"], 1.5)
-            mapper.piano_command("restart")
+            mapper.piano_command("stop")
+            self.assertFalse(session.get_state()["playing"])
+            mapper.piano_command("play")
+            delayed_state = session.get_state()
+            self.assertFalse(delayed_state["playing"])
+            self.assertGreater(delayed_state["start_delay_remaining"], 0.0)
+            time.sleep(0.14)
             self.assertTrue(session.get_state()["playing"])
-            self.assertLess(session.get_state()["position"], 0.1)
+            mapper.piano_command("pause")
+            mapper.piano_command("play")
+            self.assertTrue(session.get_state()["playing"])
+            mapper.piano_command("pause")
+            mapper.piano_command("seek", 0)
+            baseline_keyboard = session.get_frame("piano_keyboard", 300, 100, playback=True)
+            baseline_anticipation = session.get_frame("piano_anticipation", 300, 100, playback=True)
+            mapper.piano_command("restart")
+            restart_state = session.get_state()
+            self.assertFalse(restart_state["playing"])
+            self.assertGreater(restart_state["start_delay_remaining"], 0.0)
+            delayed_keyboard = session.get_frame("piano_keyboard", 300, 100, playback=True)
+            early_lit_pixels = int(np.count_nonzero(np.any(delayed_keyboard != 0, axis=2)))
+            time.sleep(0.06)
+            late_keyboard = session.get_frame("piano_keyboard", 300, 100, playback=True)
+            late_lit_pixels = int(np.count_nonzero(np.any(late_keyboard != 0, axis=2)))
+            delayed_anticipation = session.get_frame("piano_anticipation", 300, 100, playback=True)
+            self.assertTrue(np.any(delayed_keyboard != baseline_keyboard))
+            self.assertLess(late_lit_pixels, early_lit_pixels)
+            self.assertTrue(np.any(delayed_anticipation != baseline_anticipation))
+            time.sleep(0.08)
+            resumed_state = session.get_state()
+            self.assertTrue(resumed_state["playing"])
+            self.assertLess(resumed_state["position"], 0.1)
             session.stop()
 
     def test_web_transport_validates_inputs_and_returns_playback_state(self):
@@ -681,6 +1238,307 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             self.assertTrue(play.get_json()["playing"])
             mapper.piano_session.stop()
 
+    def test_web_piano_state_returns_json_when_internal_error_occurs(self):
+        from flask import Flask
+
+        mapper = VideoMapper.__new__(VideoMapper)
+        mapper.piano_session = SimpleNamespace(
+            get_state=lambda: (_ for _ in ()).throw(RuntimeError("Estado corrupto")),
+            loaded=False
+        )
+        mapper.run_on_ui_thread = lambda callback: callback()
+        app = Flask(__name__)
+        mapper.configure_web_routes(app)
+        client = app.test_client()
+
+        response = client.get("/api/piano")
+        self.assertEqual(response.status_code, 500)
+        payload = response.get_json()
+        self.assertIn("error", payload)
+        self.assertIn("Estado corrupto", payload["error"])
+
+    def test_web_midi_library_import_use_delete_flow(self):
+        from flask import Flask
+
+        with tempfile.TemporaryDirectory() as directory:
+            mapper = VideoMapper.__new__(VideoMapper)
+            mapper.web_lock = threading.RLock()
+            mapper.current_project_dir = directory
+            mapper.projects_root_dir = directory
+            mapper.project_name = "ProyectoWeb"
+            mapper.piano_session = PianoSession(directory)
+            mapper.run_on_ui_thread = lambda callback: callback()
+            mapper.schedule_ui_refresh = lambda: None
+            mapper.get_web_state = lambda: {"piano": mapper.piano_session.get_state()}
+            app = Flask(__name__)
+            mapper.configure_web_routes(app)
+            client = app.test_client()
+
+            upload = client.post(
+                "/api/midi",
+                data={
+                    "file": (io.BytesIO(_midi_fixture()), "web_song.mid"),
+                    "name": "mi_cancion_principal.mid"
+                },
+                content_type="multipart/form-data"
+            )
+            self.assertEqual(upload.status_code, 200)
+            self.assertEqual(upload.get_json()["piano"]["source_mode"], "midi")
+
+            library = client.get("/api/midi")
+            self.assertEqual(library.status_code, 200)
+            items = library.get_json()["items"]
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["name"], "mi_cancion_principal.mid")
+            path = items[0]["path"]
+
+            renamed = client.post("/api/midi/rename", json={
+                "path": path,
+                "name": "mi_cancion_renombrada.mid"
+            })
+            self.assertEqual(renamed.status_code, 200)
+            updated_library = client.get("/api/midi")
+            self.assertEqual(updated_library.status_code, 200)
+            updated_items = updated_library.get_json()["items"]
+            self.assertEqual(len(updated_items), 1)
+            self.assertEqual(updated_items[0]["name"], "mi_cancion_renombrada.mid")
+            path = updated_items[0]["path"]
+
+            use = client.post("/api/midi/use", json={"path": path})
+            self.assertEqual(use.status_code, 200)
+            self.assertEqual(use.get_json()["piano"]["source_mode"], "midi")
+
+            delete = client.delete("/api/midi/" + urllib.parse.quote(path, safe=""))
+            self.assertEqual(delete.status_code, 200)
+            self.assertEqual(client.get("/api/midi").get_json()["items"], [])
+
+    def test_web_can_create_score_from_midi_and_activate_it(self):
+        from flask import Flask
+
+        with tempfile.TemporaryDirectory() as directory:
+            mapper = VideoMapper.__new__(VideoMapper)
+            mapper.web_lock = threading.RLock()
+            mapper.current_project_dir = directory
+            mapper.projects_root_dir = directory
+            mapper.project_name = "ProyectoWeb"
+            mapper.piano_session = PianoSession(directory)
+            mapper.run_on_ui_thread = lambda callback: callback()
+            mapper.schedule_ui_refresh = lambda: None
+            mapper.get_web_state = lambda: {"piano": mapper.piano_session.get_state()}
+            app = Flask(__name__)
+            mapper.configure_web_routes(app)
+            client = app.test_client()
+
+            upload = client.post(
+                "/api/midi",
+                data={"file": (io.BytesIO(_midi_fixture()), "web_song.mid")},
+                content_type="multipart/form-data"
+            )
+            self.assertEqual(upload.status_code, 200)
+            midi_path = client.get("/api/midi").get_json()["items"][0]["path"]
+            mapper.piano_session.set_tracks([1])
+
+            create = client.post(
+                "/api/scores/import-midi",
+                json={"path": midi_path, "name": "Mi partitura web"}
+            )
+            self.assertEqual(create.status_code, 200)
+            payload = create.get_json()
+            self.assertIn("score", payload)
+            self.assertEqual(payload["score"]["name"], "Mi partitura web")
+            self.assertGreater(len(payload["score"]["events"]), 0)
+            self.assertEqual(payload["piano"]["source_mode"], "score")
+            self.assertEqual(payload["piano"]["active_score_id"], payload["score"]["id"])
+
+    def test_web_piano_settings_and_surface_routes(self):
+        from flask import Flask
+
+        with tempfile.TemporaryDirectory() as directory:
+            mapper = VideoMapper.__new__(VideoMapper)
+            mapper.web_lock = threading.RLock()
+            mapper.current_project_dir = directory
+            mapper.projects_root_dir = directory
+            mapper.project_name = "ProyectoWeb"
+            mapper.piano_session = PianoSession(directory)
+            mapper.run_on_ui_thread = lambda callback: callback()
+            mapper.schedule_ui_refresh = lambda: None
+            mapper.redraw = lambda: None
+            mapper.player_windows = {}
+            mapper.execution_mode = False
+            mapper.show_edit_outputs = lambda: None
+            mapper.save_project = lambda notify=False: True
+            mapper.selected_face = None
+
+            scene_a = Scene("Escena A")
+            scene_b = Scene("Escena B")
+            scene_a.faces.extend([Face(), Face()])
+            scene_b.faces.append(Face())
+            mapper.scenes = [scene_a, scene_b]
+            mapper.current_scene = scene_a
+
+            app = Flask(__name__)
+            mapper.configure_web_routes(app)
+            client = app.test_client()
+
+            settings_response = client.get("/api/piano/settings")
+            self.assertEqual(settings_response.status_code, 200)
+            settings_payload = settings_response.get_json()
+            self.assertIn("settings", settings_payload)
+            self.assertEqual(len(settings_payload["scenes"]), 2)
+            self.assertIn("audio_selected_probably_silent", settings_payload)
+
+            update = client.put("/api/piano/settings", json={
+                "settings": {
+                    "sound_enabled": False,
+                    "metronome_enabled": True,
+                    "metronome_subdivision": "eighth",
+                    "audio_muted": True,
+                    "audio_volume_percent": 45,
+                    "audio_output_name": "Mi salida",
+                    "left_color": "#123456",
+                    "right_color": "#654321",
+                    "show_note_names": False,
+                    "show_midi_numbers": True,
+                    "keyboard_progressive_upcoming_fill": False,
+                    "white_key_width_offset_percent": 12.5,
+                    "black_key_width_offset_percent": -10.0,
+                    "key_widths": {"60": 1.25, "61": 0.75},
+                    "note_notation": "DO",
+                    "keyboard_min_pitch": 48,
+                    "keyboard_max_pitch": 84,
+                    "left_max_pitch": 60,
+                    "anticipation_seconds": 4.5,
+                    "anticipation_scale": 1.2,
+                    "keyboard_entry_zone_eighths": 5,
+                    "note_spacing": 1.3,
+                    "indicator_size": 0.7,
+                    "score_note_duration_line_enabled": True,
+                    "anticipation_orientation": "horizontal"
+                }
+            })
+            self.assertEqual(update.status_code, 200)
+            self.assertEqual(mapper.piano_session.settings.left_color, "#123456")
+            self.assertEqual(mapper.piano_session.settings.right_color, "#654321")
+            self.assertFalse(mapper.piano_session.settings.sound_enabled)
+            self.assertTrue(mapper.piano_session.settings.metronome_enabled)
+            self.assertEqual(mapper.piano_session.settings.metronome_subdivision, "eighth")
+            self.assertTrue(mapper.piano_session.settings.audio_muted)
+            self.assertEqual(mapper.piano_session.settings.audio_volume_percent, 45.0)
+            self.assertEqual(mapper.piano_session.settings.audio_output_name, "Mi salida")
+            self.assertFalse(mapper.piano_session.settings.show_note_names)
+            self.assertTrue(mapper.piano_session.settings.show_midi_numbers)
+            self.assertFalse(mapper.piano_session.settings.keyboard_progressive_upcoming_fill)
+            self.assertEqual(mapper.piano_session.settings.white_key_width_offset_percent, 12.5)
+            self.assertEqual(mapper.piano_session.settings.black_key_width_offset_percent, -10.0)
+            self.assertEqual(mapper.piano_session.settings.key_widths.get("60"), 1.25)
+            self.assertEqual(mapper.piano_session.settings.key_widths.get("61"), 0.75)
+            self.assertEqual(mapper.piano_session.settings.note_notation, "DO")
+            self.assertEqual(mapper.piano_session.settings.keyboard_min_pitch, 48)
+            self.assertEqual(mapper.piano_session.settings.keyboard_max_pitch, 84)
+            self.assertEqual(mapper.piano_session.settings.left_max_pitch, 60)
+            self.assertTrue(mapper.piano_session.settings.score_note_duration_line_enabled)
+            self.assertEqual(mapper.piano_session.settings.anticipation_orientation, "horizontal")
+
+            bad_update = client.put("/api/piano/settings", json={
+                "settings": {
+                    "left_color": "invalid"
+                }
+            })
+            self.assertEqual(bad_update.status_code, 400)
+            self.assertIn("audio_outputs", settings_payload)
+            self.assertIn("audio_selected_available", settings_payload)
+
+            assign = client.post("/api/piano/surfaces/assign", json={
+                "role": "piano_keyboard",
+                "scene_index": 0,
+                "face_index": 1
+            })
+            self.assertEqual(assign.status_code, 200)
+            self.assertEqual(scene_a.faces[1].content_source, "piano_keyboard")
+
+            create = client.post("/api/piano/surfaces/create", json={
+                "role": "piano_anticipation",
+                "scene_index": 1
+            })
+            self.assertEqual(create.status_code, 200)
+            self.assertTrue(any(
+                face.content_source == "piano_anticipation"
+                for face in scene_b.faces
+            ))
+
+            clear = client.post("/api/piano/surfaces/assign", json={
+                "role": "piano_keyboard",
+                "scene_index": 0,
+                "face_index": None
+            })
+            self.assertEqual(clear.status_code, 200)
+            self.assertFalse(any(
+                face.content_source == "piano_keyboard"
+                for scene in mapper.scenes
+                for face in scene.faces
+            ))
+
+    def test_web_project_delete_blocks_active_and_removes_non_active(self):
+        from flask import Flask
+
+        with tempfile.TemporaryDirectory() as directory:
+            active = os.path.join(directory, "Activo")
+            other = os.path.join(directory, "Borrar")
+            os.makedirs(active, exist_ok=True)
+            os.makedirs(other, exist_ok=True)
+
+            mapper = VideoMapper.__new__(VideoMapper)
+            mapper.web_lock = threading.RLock()
+            mapper.projects_root_dir = directory
+            mapper.current_project_dir = active
+            mapper.project_name = "Activo"
+            mapper.run_on_ui_thread = lambda callback: callback()
+            mapper.get_web_state = lambda: {"ok": True}
+
+            app = Flask(__name__)
+            mapper.configure_web_routes(app)
+            client = app.test_client()
+
+            blocked = client.delete("/api/projects/Activo")
+            self.assertEqual(blocked.status_code, 409)
+
+            removed = client.delete("/api/projects/Borrar")
+            self.assertEqual(removed.status_code, 200)
+            self.assertFalse(os.path.isdir(other))
+
+    def test_web_ping_and_discovery_endpoints_return_expected_shape(self):
+        from flask import Flask
+
+        mapper = VideoMapper.__new__(VideoMapper)
+        mapper.web_host_ip = "192.168.1.40"
+        mapper.web_port = 5000
+        mapper.discover_web_devices = lambda timeout_seconds=0.15: [{
+            "ip": "192.168.1.40",
+            "host": "mi-host",
+            "port": 5000
+        }]
+
+        app = Flask(__name__)
+        mapper.configure_web_routes(app)
+        client = app.test_client()
+
+        ping = client.get("/api/ping")
+        self.assertEqual(ping.status_code, 200)
+        ping_data = ping.get_json()
+        self.assertEqual(ping_data["service"], "piano_mapping_game")
+        self.assertEqual(ping_data["ip"], "192.168.1.40")
+        self.assertEqual(ping_data["port"], 5000)
+
+        discovery = client.get("/api/devices/discover?timeout=0.2")
+        self.assertEqual(discovery.status_code, 200)
+        discovery_data = discovery.get_json()
+        self.assertEqual(discovery_data["service"], "piano_mapping_game")
+        self.assertEqual(len(discovery_data["devices"]), 1)
+        self.assertEqual(discovery_data["devices"][0]["host"], "mi-host")
+
+        invalid_timeout = client.get("/api/devices/discover?timeout=5")
+        self.assertEqual(invalid_timeout.status_code, 400)
+
     def test_web_execution_stream_keeps_rendering_midi_frames(self):
         mapper = VideoMapper.__new__(VideoMapper)
         mapper.execution_mode = True
@@ -717,6 +1575,13 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             with patch.object(session.audio, "start"), patch.object(session.audio, "stop"):
                 mapper.piano_command("sound", True)
                 self.assertTrue(PianoSession(directory).settings.sound_enabled)
+                mapper.piano_command("metronome_enabled", True)
+                self.assertTrue(PianoSession(directory).settings.metronome_enabled)
+                mapper.piano_command("metronome_subdivision", "eighth_triplet")
+                self.assertEqual(
+                    PianoSession(directory).settings.metronome_subdivision,
+                    "eighth_triplet"
+                )
                 mapper.piano_command("sound", False)
                 self.assertFalse(PianoSession(directory).settings.sound_enabled)
             with patch.object(session.audio, "start", side_effect=RuntimeError("Sin dispositivo")):

@@ -8,9 +8,14 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
+import ipaddress
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -33,6 +38,8 @@ ANIMATED_IMAGE_EXTENSIONS = (
 
 AUTO_START_WEB_SERVER_ON_STARTUP = True
 AUTO_TAKE_WEB_CONTROL_ON_STARTUP = False
+FACE_EDGE_HIT_TOLERANCE_PX = 14
+FACE_RESIZE_MIN_SIZE = 24
 
 
 def configure_windows_dpi_awareness():
@@ -309,10 +316,15 @@ class VideoMapper:
         self.selected_game_scene = None
 
         self.selected_corner = None
+        self.selected_edge = None
         self.selected_game_corner = None
 
         self.dragging = False
         self.dragging_depth = False
+        self.dragging_face_move = False
+        self.dragging_face_resize = False
+        self.face_last_drag_scene_point = None
+        self.face_resize_start_points = None
         self.dragging_game = False
         self.dragging_game_move = False
         self.game_last_drag_scene_point = None
@@ -334,6 +346,7 @@ class VideoMapper:
         self.piano_config_available = True
         self.piano_transport_window = None
         self.piano_preview_after = None
+        self.piano_delay_after_stop = False
 
         self.execution_mode = False
 
@@ -373,14 +386,47 @@ class VideoMapper:
 
         self.build_ui()
 
+        self.bootstrap_startup_project_selection()
+        self.bootstrap_startup_web_server()
+
+    def should_autoload_last_project_on_startup(self):
+
+        return (
+            sys.platform.startswith("linux")
+            and len(self.available_screens) <= 1
+        )
+
+    def bootstrap_startup_project_selection(self):
+
+        if self.should_autoload_last_project_on_startup():
+
+            last_project_dir = self.get_last_opened_project_dir()
+
+            if not last_project_dir:
+                return
+
+            try:
+
+                self.load_project_by_dir(
+                    last_project_dir
+                )
+                self.refresh_desktop_ui()
+
+            except (OSError, ValueError, TypeError) as error:
+
+                print(
+                    "No se pudo abrir el último proyecto:",
+                    error
+                )
+
+            return
+
         self.root.after(
             150,
             lambda: self.show_desktop_project_manager(
                 startup=True
             )
         )
-
-        self.bootstrap_startup_web_server()
 
     def bootstrap_startup_web_server(self):
 
@@ -391,8 +437,16 @@ class VideoMapper:
             notify=False
         )
 
-        if (
+        auto_take_web_control = (
             AUTO_TAKE_WEB_CONTROL_ON_STARTUP
+            or (
+                sys.platform.startswith("linux")
+                and len(self.available_screens) <= 1
+            )
+        )
+
+        if (
+            auto_take_web_control
             and len(self.available_screens) <= 1
         ):
             self.root.after(
@@ -1323,6 +1377,120 @@ class VideoMapper:
             "proyectos"
         )
 
+    def get_startup_state_file(self):
+
+        state_dir = os.path.join(
+            self.get_user_documents_dir(),
+            "mappingSoft"
+        )
+
+        os.makedirs(
+            state_dir,
+            exist_ok=True
+        )
+
+        return os.path.join(
+            state_dir,
+            "startup.json"
+        )
+
+    def set_last_opened_project_dir(
+        self,
+        project_dir
+    ):
+
+        if not project_dir:
+            return
+
+        state_file = self.get_startup_state_file()
+        temporary_file = f"{state_file}.tmp"
+        payload = {
+            "version": 1,
+            "last_project_dir": os.path.abspath(project_dir)
+        }
+
+        try:
+
+            with open(
+                temporary_file,
+                "w",
+                encoding="utf-8"
+            ) as target:
+
+                json.dump(
+                    payload,
+                    target,
+                    ensure_ascii=False,
+                    indent=2
+                )
+
+            os.replace(
+                temporary_file,
+                state_file
+            )
+
+        except OSError as error:
+
+            print(
+                "No se pudo guardar el último proyecto abierto:",
+                error
+            )
+
+            if os.path.exists(temporary_file):
+                try:
+                    os.remove(temporary_file)
+                except OSError:
+                    pass
+
+    def get_last_opened_project_dir(self):
+
+        state_file = self.get_startup_state_file()
+
+        if not os.path.isfile(state_file):
+            return ""
+
+        try:
+
+            with open(
+                state_file,
+                "r",
+                encoding="utf-8"
+            ) as source:
+
+                payload = json.load(source)
+
+        except (OSError, ValueError, TypeError):
+            return ""
+
+        if (
+            not isinstance(payload, dict)
+            or payload.get("version") != 1
+        ):
+            return ""
+
+        last_project_dir = payload.get(
+            "last_project_dir",
+            ""
+        )
+
+        if not isinstance(last_project_dir, str) or not last_project_dir.strip():
+            return ""
+
+        absolute_path = os.path.abspath(last_project_dir)
+
+        if not os.path.isdir(absolute_path):
+            return ""
+
+        projects_root = os.path.abspath(self.projects_root_dir)
+
+        if (
+            absolute_path != projects_root
+            and not absolute_path.startswith(projects_root + os.sep)
+        ):
+            return ""
+
+        return absolute_path
+
     def get_gallery_dir(self):
 
         gallery_dir = os.path.join(
@@ -1663,6 +1831,61 @@ class VideoMapper:
 
         return project_dir
 
+    def get_project_dir_by_name(
+        self,
+        project_name
+    ):
+
+        if not isinstance(project_name, str):
+            raise ValueError("Proyecto inválido.")
+
+        raw_name = project_name.strip()
+        safe_name = os.path.basename(raw_name)
+
+        if (
+            not safe_name
+            or safe_name in (".", "..")
+            or safe_name != raw_name
+        ):
+            raise ValueError("Proyecto inválido.")
+
+        root_dir = os.path.abspath(
+            self.projects_root_dir
+        )
+
+        project_dir = os.path.abspath(
+            os.path.join(root_dir, safe_name)
+        )
+
+        if (
+            project_dir != root_dir
+            and not project_dir.startswith(root_dir + os.sep)
+        ):
+            raise ValueError("Proyecto inválido.")
+
+        return project_dir
+
+    def delete_project_folder(
+        self,
+        project_name
+    ):
+
+        project_dir = self.get_project_dir_by_name(
+            project_name
+        )
+
+        if not os.path.isdir(project_dir):
+            raise FileNotFoundError("Proyecto no encontrado.")
+
+        if (
+            self.current_project_dir
+            and os.path.normcase(os.path.abspath(self.current_project_dir))
+            == os.path.normcase(project_dir)
+        ):
+            raise RuntimeError("No puedes eliminar el proyecto activo.")
+
+        shutil.rmtree(project_dir)
+
     def set_current_project_dir(
         self,
         project_dir
@@ -1683,6 +1906,10 @@ class VideoMapper:
         )
 
         self.ensure_project_structure(
+            project_dir
+        )
+
+        self.set_last_opened_project_dir(
             project_dir
         )
 
@@ -2184,6 +2411,8 @@ class VideoMapper:
         self.dragging_game = False
         self.dragging_game_move = False
         self.game_last_drag_scene_point = None
+        self.dragging_face_move = False
+        self.face_last_drag_scene_point = None
 
         self.update_scene_combo()
 
@@ -2748,7 +2977,12 @@ class VideoMapper:
 
         self.selected_face = None
         self.selected_corner = None
+        self.selected_edge = None
         self.dragging = False
+        self.dragging_face_move = False
+        self.dragging_face_resize = False
+        self.face_last_drag_scene_point = None
+        self.face_resize_start_points = None
 
         self.redraw()
 
@@ -2909,6 +3143,8 @@ class VideoMapper:
         self.selected_face = None
         self.selected_corner = None
         self.dragging = False
+        self.dragging_face_move = False
+        self.face_last_drag_scene_point = None
         self.selected_game_scene = self.current_scene
         self.selected_game_corner = None
         self.dragging_game = False
@@ -3593,7 +3829,7 @@ class VideoMapper:
         self.camera_debug_window.protocol("WM_DELETE_WINDOW", on_close)
         self.update_camera_debug_window()
 
-    def open_piano_settings(self):
+    def open_piano_settings(self, initial_tab=None):
         if self.is_execution_mode():
             self.show_piano_transport()
             return
@@ -3602,6 +3838,7 @@ class VideoMapper:
             try:
                 if self.piano_dialog.window.winfo_exists():
                     self.piano_dialog.window.lift()
+                    self.piano_dialog.select_tab(initial_tab)
                     return
             except tk.TclError:
                 self.piano_dialog = None
@@ -3613,6 +3850,7 @@ class VideoMapper:
             try:
                 if self.piano_dialog.window.winfo_exists():
                     self.piano_dialog.window.lift()
+                    self.piano_dialog.select_tab(initial_tab)
                     return
             except tk.TclError:
                 self.piano_dialog = None
@@ -3633,7 +3871,8 @@ class VideoMapper:
         self.piano_dialog = PianoSettingsDialog(
             self.root,
             self,
-            self.piano_session
+            self.piano_session,
+            initial_tab=initial_tab
         )
 
     def show_piano_transport(self):
@@ -3670,6 +3909,9 @@ class VideoMapper:
             self.redraw()
         self.piano_preview_after = self.root.after(100, self.refresh_piano_preview)
 
+    def piano_start_delay_seconds(self):
+        return 5.0
+
     def piano_command(self, action, value=None):
         session = self.piano_session
         if not session.loaded:
@@ -3684,18 +3926,25 @@ class VideoMapper:
             if action == "speed" and not 0.25 <= value <= 2:
                 raise ValueError("La velocidad debe estar entre 0.25 y 2.")
         if action in ("play", "restart"):
+            delay_after_stop = bool(getattr(self, "piano_delay_after_stop", False))
+            force_delay = action == "restart" or delay_after_stop
             if action == "restart":
                 session.seek(0)
             if self.execution_mode:
-                session.start()
+                session.start(
+                    delayed=force_delay,
+                    delay_seconds=self.piano_start_delay_seconds()
+                )
             elif not self.execute_scenes(notify=False):
                 raise ValueError("No se pudo iniciar la salida de escenas.")
+            self.piano_delay_after_stop = False
             if self.piano_dialog is not None:
                 self.piano_dialog.window.grab_release()
         elif action == "pause":
             session.pause()
         elif action == "stop":
             session.stop()
+            self.piano_delay_after_stop = True
         elif action == "seek":
             session.seek(value)
         elif action == "speed":
@@ -3704,6 +3953,16 @@ class VideoMapper:
             if not isinstance(value, bool):
                 raise ValueError("El sonido necesita un valor booleano.")
             session.set_sound(value)
+            session.save_project()
+        elif action == "metronome_enabled":
+            if not isinstance(value, bool):
+                raise ValueError("El metrónomo necesita un valor booleano.")
+            session.set_metronome_enabled(value)
+            session.save_project()
+        elif action == "metronome_subdivision":
+            if not isinstance(value, str):
+                raise ValueError("La subdivisión del metrónomo debe ser texto.")
+            session.set_metronome_subdivision(value)
             session.save_project()
         else:
             raise ValueError("Comando MIDI no válido.")
@@ -4615,18 +4874,18 @@ class VideoMapper:
                         cy
                     ])
 
-                if face == self.selected_face:
-
-                    color = "white"
-
-                else:
-
-                    color = "white"
+                is_selected_face = (
+                    face == self.selected_face
+                    and not self.execution_mode
+                )
+                color = "#ffd43b" if is_selected_face else "white"
+                guide_color = "#ffd43b" if is_selected_face else "white"
+                border_width = 3 if is_selected_face else 2
 
                 self.canvas.create_polygon(
                     points,
                     outline=color,
-                    width=2,
+                    width=border_width,
                     fill="",
                     tags="face_border"
                 )
@@ -4635,6 +4894,38 @@ class VideoMapper:
                     (points[index], points[index + 1])
                     for index in range(0, len(points), 2)
                 ]
+
+                if is_selected_face and not self.execution_mode:
+                    edge_pairs = (
+                        (0, 1),
+                        (1, 2),
+                        (3, 2),
+                        (0, 3)
+                    )
+                    for edge_index, (start_index, end_index) in enumerate(edge_pairs):
+                        start_point = canvas_points[start_index]
+                        end_point = canvas_points[end_index]
+                        mid_x = (start_point[0] + end_point[0]) / 2
+                        mid_y = (start_point[1] + end_point[1]) / 2
+                        handle_half = 6
+                        handle_fill = (
+                            "#74c0fc"
+                            if (
+                                self.dragging_face_resize
+                                and self.selected_edge == edge_index
+                            )
+                            else "#4dabf7"
+                        )
+                        self.canvas.create_rectangle(
+                            mid_x - handle_half,
+                            mid_y - handle_half,
+                            mid_x + handle_half,
+                            mid_y + handle_half,
+                            fill=handle_fill,
+                            outline="white",
+                            width=1,
+                            tags="face_edge_handle"
+                        )
 
                 if face.shape == "circle":
 
@@ -4671,7 +4962,7 @@ class VideoMapper:
 
                         self.canvas.create_line(
                             circle_points,
-                            fill="white",
+                            fill=guide_color,
                             width=1,
                             tags="face_grid"
                         )
@@ -4684,7 +4975,7 @@ class VideoMapper:
                                 0.5 + math.cos(angle) * 0.5,
                                 0.5 + math.sin(angle) * 0.5
                             ),
-                            fill="white",
+                            fill=guide_color,
                             width=1,
                             tags="face_grid"
                         )
@@ -4713,14 +5004,14 @@ class VideoMapper:
                         self.canvas.create_line(
                             top,
                             bottom,
-                            fill="white",
+                            fill=guide_color,
                             width=1,
                             tags="face_grid"
                         )
                         self.canvas.create_line(
                             left,
                             right,
-                            fill="white",
+                            fill=guide_color,
                             width=1,
                             tags="face_grid"
                         )
@@ -4741,7 +5032,7 @@ class VideoMapper:
                         tags="piano_surface_label"
                     )
 
-                if face == self.selected_face:
+                if is_selected_face:
 
                     if face.depth_point is not None:
 
@@ -4791,6 +5082,7 @@ class VideoMapper:
                             tags="depth_guide"
                         )
 
+                if not self.execution_mode:
                     for x, y in face.points:
 
                         cx, cy = self.scene_to_canvas_point(
@@ -4799,14 +5091,15 @@ class VideoMapper:
                             self.current_scene
                         )
 
-                        radius = 9
+                        radius = 9 if is_selected_face else 7
+                        corner_fill = "#ffd43b" if is_selected_face else "red"
 
                         self.canvas.create_oval(
                             cx - radius,
                             cy - radius,
                             cx + radius,
                             cy + radius,
-                            fill="red",
+                            fill=corner_fill,
                             outline="white",
                             width=2,
                             tags="corner"
@@ -4943,7 +5236,12 @@ class VideoMapper:
             self.selected_game_corner = None
             self.selected_face = None
             self.selected_corner = None
+            self.selected_edge = None
             self.dragging = False
+            self.dragging_face_move = False
+            self.dragging_face_resize = False
+            self.face_last_drag_scene_point = None
+            self.face_resize_start_points = None
             self.dragging_game = False
             self.redraw()
 
@@ -4979,7 +5277,12 @@ class VideoMapper:
 
         self.selected_face = face
         self.selected_corner = None
+        self.selected_edge = None
         self.dragging = False
+        self.dragging_face_move = False
+        self.dragging_face_resize = False
+        self.face_last_drag_scene_point = None
+        self.face_resize_start_points = None
 
         self.redraw()
 
@@ -5092,6 +5395,10 @@ class VideoMapper:
                     self.selected_game_corner = index
                     self.dragging_game = True
                     self.dragging = False
+                    self.dragging_face_move = False
+                    self.dragging_face_resize = False
+                    self.face_last_drag_scene_point = None
+                    self.face_resize_start_points = None
                     self.dragging_game_move = False
                     self.game_last_drag_scene_point = None
                     return
@@ -5104,7 +5411,12 @@ class VideoMapper:
                 self.dragging_game_move = True
                 self.dragging = False
                 self.dragging_depth = False
+                self.dragging_face_move = False
+                self.dragging_face_resize = False
+                self.face_last_drag_scene_point = None
+                self.face_resize_start_points = None
                 self.selected_corner = None
+                self.selected_edge = None
                 self.selected_face = None
                 self.game_last_drag_scene_point = self.canvas_to_scene_point(
                     event.x,
@@ -5127,6 +5439,11 @@ class VideoMapper:
 
                     self.dragging_depth = True
                     self.dragging = True
+                    self.dragging_face_move = False
+                    self.dragging_face_resize = False
+                    self.face_last_drag_scene_point = None
+                    self.face_resize_start_points = None
+                    self.selected_edge = None
 
                     return
 
@@ -5153,8 +5470,54 @@ class VideoMapper:
                     self.selected_corner = index
 
                     self.dragging = True
+                    self.dragging_face_move = False
+                    self.dragging_face_resize = False
+                    self.face_last_drag_scene_point = None
+                    self.face_resize_start_points = None
+                    self.selected_edge = None
 
                     return
+
+            edge_index = self.find_selected_face_edge_at_canvas(
+                event.x,
+                event.y
+            )
+            if edge_index is not None:
+                self.selected_corner = None
+                self.selected_edge = edge_index
+                self.dragging = True
+                self.dragging_depth = False
+                self.dragging_face_move = False
+                self.dragging_face_resize = True
+                self.face_last_drag_scene_point = None
+                self.face_resize_start_points = [
+                    [float(point[0]), float(point[1])]
+                    for point in self.selected_face.points
+                ]
+                return
+
+            scene_x, scene_y = self.canvas_to_scene_point(
+                event.x,
+                event.y,
+                self.current_scene
+            )
+            if self.point_in_polygon(
+                scene_x,
+                scene_y,
+                self.selected_face.points
+            ):
+                self.dragging = True
+                self.dragging_depth = False
+                self.selected_corner = None
+                self.selected_edge = None
+                self.dragging_face_move = True
+                self.dragging_face_resize = False
+                self.face_last_drag_scene_point = (
+                    scene_x,
+                    scene_y
+                )
+                self.face_resize_start_points = None
+                return
 
         face = self.find_face_at(
             event.x,
@@ -5169,6 +5532,11 @@ class VideoMapper:
             self.dragging_game = False
 
             self.selected_corner = None
+            self.selected_edge = None
+            self.dragging_face_move = False
+            self.dragging_face_resize = False
+            self.face_last_drag_scene_point = None
+            self.face_resize_start_points = None
 
             self.redraw()
 
@@ -5180,7 +5548,12 @@ class VideoMapper:
             self.selected_game_corner = None
             self.selected_face = None
             self.selected_corner = None
+            self.selected_edge = None
             self.dragging_game = False
+            self.dragging_face_move = False
+            self.dragging_face_resize = False
+            self.face_last_drag_scene_point = None
+            self.face_resize_start_points = None
             self.redraw()
             return
 
@@ -5188,9 +5561,240 @@ class VideoMapper:
         self.selected_game_scene = None
 
         self.selected_corner = None
+        self.selected_edge = None
         self.selected_game_corner = None
+        self.dragging_face_move = False
+        self.dragging_face_resize = False
+        self.face_last_drag_scene_point = None
+        self.face_resize_start_points = None
 
         self.redraw()
+
+    def move_selected_face_within_scene(self, dx, dy):
+
+        if self.selected_face is None or self.current_scene is None:
+            return
+
+        scene_width, scene_height = self.get_scene_space(
+            self.current_scene
+        )
+
+        if scene_width <= 1 or scene_height <= 1:
+            return
+
+        min_x = min(point[0] for point in self.selected_face.points)
+        max_x = max(point[0] for point in self.selected_face.points)
+        min_y = min(point[1] for point in self.selected_face.points)
+        max_y = max(point[1] for point in self.selected_face.points)
+
+        limited_dx = min(
+            max(dx, -min_x),
+            (scene_width - 1) - max_x
+        )
+        limited_dy = min(
+            max(dy, -min_y),
+            (scene_height - 1) - max_y
+        )
+
+        if limited_dx == 0 and limited_dy == 0:
+            return
+
+        self.selected_face.points = [
+            [
+                int(round(x + limited_dx)),
+                int(round(y + limited_dy))
+            ]
+            for x, y in self.selected_face.points
+        ]
+
+    @staticmethod
+    def point_to_segment_distance(px, py, ax, ay, bx, by):
+
+        segment_x = bx - ax
+        segment_y = by - ay
+        segment_length_squared = segment_x ** 2 + segment_y ** 2
+
+        if segment_length_squared <= 1e-9:
+            return ((px - ax) ** 2 + (py - ay) ** 2) ** 0.5
+
+        projection = (
+            ((px - ax) * segment_x + (py - ay) * segment_y)
+            / segment_length_squared
+        )
+        projection = min(max(projection, 0.0), 1.0)
+        closest_x = ax + segment_x * projection
+        closest_y = ay + segment_y * projection
+        return ((px - closest_x) ** 2 + (py - closest_y) ** 2) ** 0.5
+
+    def find_selected_face_edge_at_canvas(self, canvas_x, canvas_y):
+
+        if self.selected_face is None or self.current_scene is None:
+            return None
+
+        canvas_points = [
+            self.scene_to_canvas_point(
+                point[0],
+                point[1],
+                self.current_scene
+            )
+            for point in self.selected_face.points
+        ]
+        edge_pairs = (
+            (0, 1),
+            (1, 2),
+            (3, 2),
+            (0, 3)
+        )
+        hit_edge = None
+        hit_distance = float("inf")
+
+        for edge_index, (start_index, end_index) in enumerate(edge_pairs):
+            start_point = canvas_points[start_index]
+            end_point = canvas_points[end_index]
+            distance = self.point_to_segment_distance(
+                canvas_x,
+                canvas_y,
+                start_point[0],
+                start_point[1],
+                end_point[0],
+                end_point[1]
+            )
+            if (
+                distance <= FACE_EDGE_HIT_TOLERANCE_PX
+                and distance < hit_distance
+            ):
+                hit_distance = distance
+                hit_edge = edge_index
+
+        return hit_edge
+
+    @staticmethod
+    def get_face_resize_definition(edge_index):
+
+        definitions = {
+            0: {
+                "active": (0, 1),
+                "opposite": (3, 2),
+                "moved": ((0, 3), (1, 2))
+            },
+            1: {
+                "active": (1, 2),
+                "opposite": (0, 3),
+                "moved": ((1, 0), (2, 3))
+            },
+            2: {
+                "active": (3, 2),
+                "opposite": (0, 1),
+                "moved": ((3, 0), (2, 1))
+            },
+            3: {
+                "active": (0, 3),
+                "opposite": (1, 2),
+                "moved": ((0, 1), (3, 2))
+            }
+        }
+        return definitions.get(edge_index)
+
+    @staticmethod
+    def get_linear_t_bounds(anchor_value, delta_value, minimum, maximum):
+
+        if abs(delta_value) <= 1e-9:
+            if anchor_value < minimum or anchor_value > maximum:
+                return None
+            return -float("inf"), float("inf")
+
+        first = (minimum - anchor_value) / delta_value
+        second = (maximum - anchor_value) / delta_value
+        return min(first, second), max(first, second)
+
+    def resize_selected_face_from_edge(self, scene_x, scene_y):
+
+        if (
+            self.selected_face is None
+            or self.current_scene is None
+            or self.face_resize_start_points is None
+            or self.selected_edge is None
+        ):
+            return
+
+        definition = self.get_face_resize_definition(self.selected_edge)
+        if definition is None:
+            return
+
+        start_points = np.float32(self.face_resize_start_points)
+
+        active_start = start_points[definition["active"][0]]
+        active_end = start_points[definition["active"][1]]
+        opposite_start = start_points[definition["opposite"][0]]
+        opposite_end = start_points[definition["opposite"][1]]
+
+        active_mid = (active_start + active_end) * 0.5
+        opposite_mid = (opposite_start + opposite_end) * 0.5
+        axis = active_mid - opposite_mid
+        axis_length_squared = float(np.dot(axis, axis))
+        if axis_length_squared <= 1e-6:
+            return
+
+        pointer = np.float32([scene_x, scene_y])
+        requested_t = float(
+            np.dot(pointer - opposite_mid, axis)
+            / axis_length_squared
+        )
+        base_size = axis_length_squared ** 0.5
+        minimum_t = FACE_RESIZE_MIN_SIZE / max(base_size, 1e-6)
+        minimum_t = max(minimum_t, 0.0)
+        lower_t = minimum_t
+        upper_t = float("inf")
+
+        scene_width, scene_height = self.get_scene_space(self.current_scene)
+        max_x = float(max(scene_width - 1, 0))
+        max_y = float(max(scene_height - 1, 0))
+
+        for moving_index, anchor_index in definition["moved"]:
+            anchor_point = start_points[anchor_index]
+            delta_point = start_points[moving_index] - anchor_point
+
+            bounds_x = self.get_linear_t_bounds(
+                float(anchor_point[0]),
+                float(delta_point[0]),
+                0.0,
+                max_x
+            )
+            if bounds_x is None:
+                return
+
+            bounds_y = self.get_linear_t_bounds(
+                float(anchor_point[1]),
+                float(delta_point[1]),
+                0.0,
+                max_y
+            )
+            if bounds_y is None:
+                return
+
+            lower_t = max(lower_t, bounds_x[0], bounds_y[0])
+            upper_t = min(upper_t, bounds_x[1], bounds_y[1])
+
+        if lower_t > upper_t:
+            return
+
+        t = min(max(requested_t, lower_t), upper_t)
+        updated_points = [
+            [int(round(point[0])), int(round(point[1]))]
+            for point in start_points
+        ]
+
+        for moving_index, anchor_index in definition["moved"]:
+            anchor_point = start_points[anchor_index]
+            delta_point = start_points[moving_index] - anchor_point
+            moved_x = anchor_point[0] + delta_point[0] * t
+            moved_y = anchor_point[1] + delta_point[1] * t
+            updated_points[moving_index] = [
+                min(max(int(round(moved_x)), 0), int(max_x)),
+                min(max(int(round(moved_y)), 0), int(max_y))
+            ]
+
+        self.selected_face.points = updated_points
 
     def mouse_move(
         self,
@@ -5244,6 +5848,35 @@ class VideoMapper:
         if self.selected_face is None:
             return
 
+        if self.dragging_face_resize:
+            scene_x, scene_y = self.canvas_to_scene_point(
+                event.x,
+                event.y,
+                self.current_scene
+            )
+            self.resize_selected_face_from_edge(scene_x, scene_y)
+            self.redraw()
+            return
+
+        if self.dragging_face_move:
+
+            scene_x, scene_y = self.canvas_to_scene_point(
+                event.x,
+                event.y,
+                self.current_scene
+            )
+
+            if self.face_last_drag_scene_point is None:
+                self.face_last_drag_scene_point = (scene_x, scene_y)
+                return
+
+            dx = scene_x - self.face_last_drag_scene_point[0]
+            dy = scene_y - self.face_last_drag_scene_point[1]
+            self.move_selected_face_within_scene(dx, dy)
+            self.face_last_drag_scene_point = (scene_x, scene_y)
+            self.redraw()
+            return
+
         if self.dragging_depth:
 
             scene_x, scene_y = self.canvas_to_scene_point(
@@ -5294,6 +5927,11 @@ class VideoMapper:
             self.game_last_drag_scene_point = None
             self.save_project(notify=False)
 
+        self.dragging_face_move = False
+        self.dragging_face_resize = False
+        self.face_last_drag_scene_point = None
+        self.face_resize_start_points = None
+        self.selected_edge = None
         self.dragging = False
         self.dragging_depth = False
         self.save_project(notify=False)
@@ -6212,6 +6850,236 @@ class VideoMapper:
 
         return "127.0.0.1"
 
+    def get_web_ping_payload(self):
+
+        return {
+            "service": "piano_mapping_game",
+            "ip": str(self.web_host_ip or self.get_local_ip_address()),
+            "host": socket.gethostname(),
+            "port": int(self.web_port)
+        }
+
+    def get_discovery_candidate_ips(self):
+
+        candidates = []
+
+        def append_candidate(raw_value):
+
+            if raw_value is None:
+                return
+
+            try:
+                ip_value = ipaddress.ip_address(
+                    str(raw_value).strip()
+                )
+            except ValueError:
+                return
+
+            if (
+                ip_value.version != 4
+                or ip_value.is_loopback
+                or ip_value.is_link_local
+            ):
+                return
+
+            candidates.append(
+                str(ip_value)
+            )
+
+        append_candidate(
+            self.web_host_ip
+        )
+
+        append_candidate(
+            self.get_local_ip_address()
+        )
+
+        try:
+            _host, _aliases, addresses = socket.gethostbyname_ex(
+                socket.gethostname()
+            )
+        except Exception:
+            addresses = []
+
+        for address in addresses:
+            append_candidate(address)
+
+        try:
+            address_info = socket.getaddrinfo(
+                socket.gethostname(),
+                None,
+                socket.AF_INET,
+                socket.SOCK_DGRAM
+            )
+        except Exception:
+            address_info = []
+
+        for info in address_info:
+            try:
+                append_candidate(info[4][0])
+            except (TypeError, IndexError):
+                continue
+
+        unique_candidates = []
+        seen = set()
+
+        for candidate in candidates:
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            unique_candidates.append(candidate)
+
+        return unique_candidates
+
+    def discover_web_devices(
+        self,
+        timeout_seconds=0.35
+    ):
+
+        local_device = self.get_web_ping_payload()
+        local_ip = local_device["ip"]
+        local_port = local_device["port"]
+        candidate_local_ips = set(
+            self.get_discovery_candidate_ips()
+        )
+        if local_ip:
+            candidate_local_ips.add(local_ip)
+
+        devices = {
+            (
+                local_device["ip"],
+                local_device["port"]
+            ): {
+                "ip": local_device["ip"],
+                "host": local_device["host"],
+                "port": local_device["port"]
+            }
+        }
+
+        ports_to_probe = sorted({
+            int(local_port),
+            5000
+        })
+
+        probe_targets = []
+        seen_targets = set()
+
+        for candidate_ip in candidate_local_ips:
+            try:
+                local_address = ipaddress.ip_address(candidate_ip)
+            except ValueError:
+                continue
+
+            if (
+                local_address.version != 4
+                or local_address.is_loopback
+            ):
+                continue
+
+            network = ipaddress.ip_network(
+                f"{candidate_ip}/24",
+                strict=False
+            )
+
+            for host in network.hosts():
+                host_ip = str(host)
+
+                if host_ip in candidate_local_ips:
+                    continue
+
+                for probe_port in ports_to_probe:
+                    target = (host_ip, probe_port)
+                    if target in seen_targets:
+                        continue
+                    seen_targets.add(target)
+                    probe_targets.append(target)
+
+        if not probe_targets:
+            return list(devices.values())
+
+        def probe_device(target):
+
+            ip_address, probe_port = target
+
+            request = urllib.request.Request(
+                f"http://{ip_address}:{probe_port}/api/ping",
+                method="GET"
+            )
+
+            try:
+                with urllib.request.urlopen(
+                    request,
+                    timeout=timeout_seconds
+                ) as response:
+
+                    if response.status != 200:
+                        return None
+
+                    payload = response.read().decode("utf-8")
+
+            except (
+                OSError,
+                TimeoutError,
+                urllib.error.HTTPError,
+                urllib.error.URLError
+            ):
+                return None
+
+            try:
+                data = json.loads(payload)
+            except (TypeError, ValueError):
+                return None
+
+            if (
+                not isinstance(data, dict)
+                or data.get("service") != "piano_mapping_game"
+            ):
+                return None
+
+            remote_ip = str(
+                data.get("ip", ip_address)
+            ).strip() or ip_address
+
+            remote_host = str(
+                data.get("host", remote_ip)
+            ).strip() or remote_ip
+
+            try:
+                remote_port = int(
+                    data.get("port", probe_port)
+                )
+            except (TypeError, ValueError):
+                return None
+
+            if not 1 <= remote_port <= 65535:
+                return None
+
+            return {
+                "ip": remote_ip,
+                "host": remote_host,
+                "port": remote_port
+            }
+
+        with ThreadPoolExecutor(max_workers=24) as executor:
+            for found_device in executor.map(probe_device, probe_targets):
+                if found_device is None:
+                    continue
+                devices[(
+                    found_device["ip"],
+                    found_device["port"]
+                )] = found_device
+
+        ordered_devices = list(devices.values())
+        ordered_devices.sort(
+            key=lambda item: (
+                item["ip"] != local_ip,
+                item["ip"],
+                item["port"]
+            )
+        )
+
+        return ordered_devices
+
     def start_web_server(
         self,
         notify=True
@@ -6312,6 +7180,14 @@ class VideoMapper:
 
         from flask import Response, jsonify, request, render_template, send_from_directory
 
+        @app.after_request
+        def web_disable_api_cache(response):
+            if request.path.startswith("/api/"):
+                response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+                response.headers["Pragma"] = "no-cache"
+                response.headers["Expires"] = "0"
+            return response
+
         @app.route("/")
         def web_index():
 
@@ -6325,6 +7201,43 @@ class VideoMapper:
             return jsonify(
                 self.get_web_state()
             )
+
+        @app.route("/api/ping")
+        def web_ping():
+
+            return jsonify(
+                self.get_web_ping_payload()
+            )
+
+        @app.route("/api/devices/discover")
+        def web_discover_devices():
+
+            timeout_raw = request.args.get(
+                "timeout",
+                "0.35"
+            )
+
+            try:
+                timeout_seconds = float(timeout_raw)
+            except (TypeError, ValueError):
+                return jsonify({
+                    "ok": False,
+                    "error": "Tiempo de búsqueda inválido."
+                }), 400
+
+            if (
+                not math.isfinite(timeout_seconds)
+                or not 0.05 <= timeout_seconds <= 2.0
+            ):
+                return jsonify({
+                    "ok": False,
+                    "error": "Tiempo de búsqueda fuera de rango (0.05 a 2.0 segundos)."
+                }), 400
+
+            return jsonify({
+                "service": "piano_mapping_game",
+                "devices": self.discover_web_devices(timeout_seconds=timeout_seconds)
+            })
 
         @app.route("/api/gallery")
         def web_gallery():
@@ -6494,10 +7407,15 @@ class VideoMapper:
                     "error": "Proyecto inválido."
                 }), 400
 
-            project_dir = os.path.join(
-                self.projects_root_dir,
-                project_name
-            )
+            try:
+                project_dir = self.get_project_dir_by_name(
+                    project_name
+                )
+            except ValueError as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 400
 
             if not os.path.isdir(project_dir):
 
@@ -6517,6 +7435,287 @@ class VideoMapper:
             self.run_on_ui_thread(
                 open_in_ui
             )
+
+            return jsonify(
+                self.get_web_state()
+            )
+
+        @app.route("/api/projects/<path:project_name>", methods=["DELETE"])
+        def web_delete_project(project_name):
+
+            try:
+
+                def delete_in_ui():
+
+                    with self.web_lock:
+                        self.delete_project_folder(project_name)
+
+                self.run_on_ui_thread(
+                    delete_in_ui
+                )
+
+            except FileNotFoundError as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 404
+            except RuntimeError as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 409
+            except ValueError as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 400
+
+            return jsonify(
+                self.get_web_state()
+            )
+
+        @app.route("/api/midi")
+        def web_list_project_midis():
+
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            with self.web_lock:
+                items = self.piano_session.list_project_midis()
+                current = (
+                    self.piano_session.settings.midi_file
+                    if self.piano_session.source_mode == "midi"
+                    else ""
+                )
+
+            return jsonify({
+                "items": [{
+                    "path": item,
+                    "name": os.path.basename(item)
+                } for item in items],
+                "current": current,
+                "source_mode": self.piano_session.source_mode
+            })
+
+        @app.route("/api/midi", methods=["POST"])
+        def web_import_project_midi():
+
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            uploaded = request.files.get("file")
+            requested_name = request.form.get("name", "")
+
+            if uploaded is None or not uploaded.filename:
+                return jsonify({
+                    "ok": False,
+                    "error": "Debes subir un archivo MIDI."
+                }), 400
+
+            extension = os.path.splitext(uploaded.filename)[1].lower()
+
+            if extension not in (".mid", ".midi"):
+                return jsonify({
+                    "ok": False,
+                    "error": "Seleccioná un archivo .mid o .midi."
+                }), 400
+
+            temp_file = tempfile.NamedTemporaryFile(
+                delete=False,
+                suffix=extension
+            )
+            temp_path = temp_file.name
+            temp_file.close()
+
+            try:
+                uploaded.save(temp_path)
+
+                def import_in_ui():
+
+                    with self.web_lock:
+                        target_name = (
+                            requested_name.strip()
+                            if isinstance(requested_name, str) and requested_name.strip()
+                            else uploaded.filename
+                        )
+                        self.piano_session.import_midi(temp_path, target_name=target_name)
+                        self.piano_session.save_project()
+
+                self.run_on_ui_thread(
+                    import_in_ui
+                )
+            except (OSError, RuntimeError, ValueError) as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 400
+            finally:
+                if os.path.isfile(temp_path):
+                    os.remove(temp_path)
+
+            self.schedule_ui_refresh()
+
+            return jsonify(
+                self.get_web_state()
+            )
+
+        @app.route("/api/midi/rename", methods=["POST"])
+        def web_rename_project_midi():
+
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            data = request.get_json(
+                silent=True
+            ) or {}
+            midi_reference = data.get(
+                "path",
+                ""
+            )
+            new_name = data.get(
+                "name",
+                ""
+            )
+
+            if not isinstance(midi_reference, str) or not midi_reference.strip():
+                return jsonify({
+                    "ok": False,
+                    "error": "Archivo MIDI inválido."
+                }), 400
+            if not isinstance(new_name, str) or not new_name.strip():
+                return jsonify({
+                    "ok": False,
+                    "error": "Ingresá un nombre de archivo MIDI."
+                }), 400
+
+            try:
+
+                def rename_midi_in_ui():
+
+                    with self.web_lock:
+                        self.piano_session.rename_project_midi(midi_reference, new_name)
+                        self.piano_session.save_project()
+
+                self.run_on_ui_thread(
+                    rename_midi_in_ui
+                )
+
+            except FileNotFoundError as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 404
+            except (OSError, RuntimeError, ValueError) as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 400
+
+            self.schedule_ui_refresh()
+
+            return jsonify(
+                self.get_web_state()
+            )
+
+        @app.route("/api/midi/use", methods=["POST"])
+        def web_use_project_midi():
+
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            data = request.get_json(
+                silent=True
+            ) or {}
+            midi_reference = data.get(
+                "path",
+                ""
+            )
+
+            if not isinstance(midi_reference, str) or not midi_reference.strip():
+                return jsonify({
+                    "ok": False,
+                    "error": "Archivo MIDI inválido."
+                }), 400
+
+            try:
+
+                def use_in_ui():
+
+                    with self.web_lock:
+                        self.piano_session.use_project_midi(midi_reference)
+                        self.piano_session.save_project()
+
+                self.run_on_ui_thread(
+                    use_in_ui
+                )
+
+            except FileNotFoundError as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 404
+            except (OSError, RuntimeError, ValueError) as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 400
+
+            self.schedule_ui_refresh()
+
+            return jsonify(
+                self.get_web_state()
+            )
+
+        @app.route("/api/midi/<path:midi_reference>", methods=["DELETE"])
+        def web_delete_project_midi(midi_reference):
+
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            try:
+
+                def delete_midi_in_ui():
+
+                    with self.web_lock:
+                        self.piano_session.delete_project_midi(midi_reference)
+                        self.piano_session.save_project()
+
+                self.run_on_ui_thread(
+                    delete_midi_in_ui
+                )
+
+            except FileNotFoundError as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 404
+            except (OSError, RuntimeError, ValueError) as error:
+                return jsonify({
+                    "ok": False,
+                    "error": str(error)
+                }), 400
+
+            self.schedule_ui_refresh()
 
             return jsonify(
                 self.get_web_state()
@@ -7251,9 +8450,148 @@ class VideoMapper:
                 )
             )
 
+        @app.route("/api/piano/settings")
+        def web_piano_settings():
+
+            with self.web_lock:
+                return jsonify(self.get_piano_settings_payload())
+
+        @app.route("/api/piano/settings", methods=["PUT"])
+        def web_update_piano_settings():
+
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                return jsonify({"error": "Datos de ajustes de piano inválidos."}), 400
+
+            settings_data = data.get("settings", data)
+            if not isinstance(settings_data, dict):
+                return jsonify({"error": "Datos de ajustes de piano inválidos."}), 400
+            preview = bool(data.get("preview", False))
+            highlight_raw = data.get("highlight_pitches", [])
+            if highlight_raw is None:
+                highlight_raw = []
+            if not isinstance(highlight_raw, list):
+                return jsonify({"error": "highlight_pitches debe ser una lista."}), 400
+            highlight_pitches = []
+            for value in highlight_raw:
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    return jsonify({"error": "Uno de los valores de highlight_pitches no es válido."}), 400
+                if int(value) != value:
+                    return jsonify({"error": "Uno de los valores de highlight_pitches no es entero."}), 400
+                pitch = int(value)
+                if not 0 <= pitch <= 127:
+                    return jsonify({"error": "Uno de los valores de highlight_pitches está fuera de rango."}), 400
+                highlight_pitches.append(pitch)
+
+            try:
+                def apply_settings_in_ui():
+                    self.update_piano_settings_from_web(settings_data)
+                    if preview:
+                        self.piano_session.set_preview_highlight_pitches(highlight_pitches)
+                    else:
+                        self.piano_session.set_preview_highlight_pitches(())
+                        self.piano_session.save_project()
+
+                self.run_on_ui_thread(apply_settings_in_ui)
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+
+            self.schedule_ui_refresh()
+
+            with self.web_lock:
+                return jsonify(self.get_piano_settings_payload())
+
+        @app.route("/api/piano/surfaces/assign", methods=["POST"])
+        def web_assign_piano_surface():
+
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            data = request.get_json(silent=True) or {}
+            role = data.get("role")
+            scene_index = data.get("scene_index")
+            face_index = data.get("face_index")
+
+            if role not in ("piano_keyboard", "piano_anticipation"):
+                return jsonify({"error": "Tipo de superficie MIDI no válido."}), 400
+            if isinstance(scene_index, bool) or not isinstance(scene_index, int):
+                return jsonify({"error": "Escena inválida."}), 400
+            if face_index is not None and (
+                isinstance(face_index, bool) or not isinstance(face_index, int)
+            ):
+                return jsonify({"error": "Cara inválida."}), 400
+
+            try:
+                with self.web_lock:
+                    scene = self.get_scene_by_index(scene_index)
+                if scene is None:
+                    return jsonify({"error": "La escena seleccionada ya no existe."}), 404
+                self.run_on_ui_thread(
+                    lambda: self.assign_piano_surface(scene, face_index, role)
+                )
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+
+            self.schedule_ui_refresh()
+
+            return jsonify(self.get_web_state())
+
+        @app.route("/api/piano/surfaces/create", methods=["POST"])
+        def web_create_piano_surface():
+
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            data = request.get_json(silent=True) or {}
+            role = data.get("role")
+            scene_index = data.get("scene_index")
+
+            if role not in ("piano_keyboard", "piano_anticipation"):
+                return jsonify({"error": "Tipo de superficie MIDI no válido."}), 400
+            if isinstance(scene_index, bool) or not isinstance(scene_index, int):
+                return jsonify({"error": "Escena inválida."}), 400
+
+            with self.web_lock:
+                scene = self.get_scene_by_index(scene_index)
+            if scene is None:
+                return jsonify({"error": "La escena seleccionada ya no existe."}), 404
+
+            try:
+                self.run_on_ui_thread(
+                    lambda: self.create_piano_surface(role, scene)
+                )
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+
+            self.schedule_ui_refresh()
+
+            return jsonify(self.get_web_state())
+
         @app.route("/api/piano")
         def web_piano_state():
-            return jsonify(self.piano_session.get_state())
+            try:
+                return jsonify(self.piano_session.get_state())
+            except Exception as error:
+                print("Error /api/piano GET:", error)
+                traceback.print_exc()
+                return jsonify({
+                    "error": f"No se pudo obtener el estado de piano: {error}"
+                }), 500
 
         @app.route("/api/piano", methods=["POST"])
         def web_piano_command():
@@ -7286,6 +8624,43 @@ class VideoMapper:
             except (OSError, ValueError, RuntimeError) as error:
                 return jsonify({"error": str(error)}), 400
             return jsonify(created)
+
+        @app.route("/api/scores/import-midi", methods=["POST"])
+        def web_create_score_from_midi():
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            data = request.get_json(silent=True) or {}
+            midi_reference = data.get("path", "")
+            if not isinstance(midi_reference, str) or not midi_reference.strip():
+                return jsonify({"error": "Archivo MIDI inválido."}), 400
+
+            score_name = data.get("name")
+            if score_name is not None and not isinstance(score_name, str):
+                return jsonify({"error": "Nombre de partitura inválido."}), 400
+
+            try:
+                created = self.run_on_ui_thread(
+                    lambda: self.piano_session.create_score_from_midi(
+                        midi_reference,
+                        score_name
+                    )
+                )
+                self.run_on_ui_thread(self.piano_session.save_project)
+                self.schedule_ui_refresh()
+            except FileNotFoundError as error:
+                return jsonify({"error": str(error)}), 404
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+
+            return jsonify({
+                "score": created,
+                "piano": self.piano_session.get_state()
+            })
 
         @app.route("/api/scores/<score_id>")
         def web_get_score(score_id):
@@ -7447,6 +8822,270 @@ class VideoMapper:
 
             self.show_edit_outputs()
 
+    def update_piano_settings_from_web(self, values):
+
+        if not isinstance(values, dict):
+            raise ValueError("Datos de ajustes de piano inválidos.")
+
+        allowed = {
+            "left_color",
+            "left_upcoming_color",
+            "left_active_color",
+            "right_color",
+            "right_upcoming_color",
+            "right_active_color",
+            "incorrect_color",
+            "show_note_names",
+            "show_midi_numbers",
+            "keyboard_progressive_upcoming_fill",
+            "sound_enabled",
+            "metronome_enabled",
+            "metronome_subdivision",
+            "audio_output_name",
+            "audio_muted",
+            "audio_volume_percent",
+            "note_notation",
+            "keyboard_min_pitch",
+            "keyboard_max_pitch",
+            "left_max_pitch",
+            "anticipation_seconds",
+            "anticipation_scale",
+            "keyboard_entry_zone_eighths",
+            "white_key_width_offset_percent",
+            "black_key_width_offset_percent",
+            "note_spacing",
+            "indicator_size",
+            "score_symbol_size_offset_percent",
+            "score_note_duration_line_enabled",
+            "anticipation_orientation",
+            "key_widths"
+        }
+        unknown = set(values) - allowed
+        if unknown:
+            unknown_label = ", ".join(sorted(unknown))
+            raise ValueError(
+                f"Los ajustes no son válidos: {unknown_label}."
+            )
+
+        settings = self.piano_session.settings
+        current = settings.to_dict()
+        changes = {}
+
+        color_keys = (
+            "left_color",
+            "left_upcoming_color",
+            "left_active_color",
+            "right_color",
+            "right_upcoming_color",
+            "right_active_color",
+            "incorrect_color"
+        )
+        for key in color_keys:
+            if key not in values:
+                continue
+            value = values.get(key)
+            if (
+                not isinstance(value, str)
+                or not re.fullmatch(r"#[0-9a-fA-F]{6}", value)
+            ):
+                raise ValueError("Uno de los colores no tiene formato HEX válido.")
+            changes[key] = value.lower()
+
+        bool_keys = (
+            "show_note_names",
+            "show_midi_numbers",
+            "keyboard_progressive_upcoming_fill",
+            "sound_enabled",
+            "metronome_enabled",
+            "audio_muted",
+            "score_note_duration_line_enabled"
+        )
+        for key in bool_keys:
+            if key not in values:
+                continue
+            value = values.get(key)
+            if not isinstance(value, bool):
+                raise ValueError("Las opciones booleanas no son válidas.")
+            changes[key] = value
+
+        if "audio_output_name" in values:
+            output_name = values.get("audio_output_name")
+            if not isinstance(output_name, str):
+                raise ValueError("La salida de audio debe ser texto.")
+            changes["audio_output_name"] = output_name.strip()
+
+        if "note_notation" in values:
+            notation = values.get("note_notation")
+            if notation not in ("C", "DO"):
+                raise ValueError("La nomenclatura debe ser C o DO.")
+            changes["note_notation"] = notation
+
+        if "metronome_subdivision" in values:
+            subdivision = str(values.get("metronome_subdivision") or "").strip()
+            if subdivision not in self.piano_session.METRONOME_SUBDIVISION_MAP:
+                raise ValueError("La subdivisión del metrónomo no es válida.")
+            changes["metronome_subdivision"] = subdivision
+
+        if "anticipation_orientation" in values:
+            orientation = values.get("anticipation_orientation")
+            if orientation not in ("vertical", "horizontal"):
+                raise ValueError("La orientación debe ser vertical u horizontal.")
+            changes["anticipation_orientation"] = orientation
+
+        def read_number(name, integer=True):
+            value = values.get(name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"El ajuste {name} no es numérico.")
+            if not math.isfinite(float(value)):
+                raise ValueError(f"El ajuste {name} no es válido.")
+            return int(value) if integer else float(value)
+
+        int_keys = (
+            "keyboard_min_pitch",
+            "keyboard_max_pitch",
+            "left_max_pitch",
+            "keyboard_entry_zone_eighths"
+        )
+        for key in int_keys:
+            if key in values:
+                changes[key] = read_number(key, integer=True)
+
+        float_keys = (
+            "anticipation_seconds",
+            "anticipation_scale",
+            "white_key_width_offset_percent",
+            "black_key_width_offset_percent",
+            "note_spacing",
+            "indicator_size",
+            "score_symbol_size_offset_percent",
+            "audio_volume_percent"
+        )
+        for key in float_keys:
+            if key in values:
+                changes[key] = read_number(key, integer=False)
+
+        if "key_widths" in values:
+            widths = values.get("key_widths")
+            if not isinstance(widths, dict):
+                raise ValueError("key_widths debe ser un objeto de teclas.")
+            normalized = {}
+            for pitch, ratio in widths.items():
+                if isinstance(pitch, bool) or not str(pitch).isdigit():
+                    raise ValueError("Una tecla de key_widths no es válida.")
+                pitch_number = int(pitch)
+                if not 0 <= pitch_number <= 127:
+                    raise ValueError("Una tecla de key_widths está fuera de rango.")
+                if isinstance(ratio, bool) or not isinstance(ratio, (int, float)):
+                    raise ValueError("El ancho de una tecla no es numérico.")
+                ratio_value = float(ratio)
+                if not math.isfinite(ratio_value):
+                    raise ValueError("El ancho de una tecla no es válido.")
+                if not 0.5 <= ratio_value <= 1.5:
+                    raise ValueError("Cada ancho de tecla debe estar entre -50% y +50%.")
+                normalized[str(pitch_number)] = ratio_value
+            current_widths = current.get("key_widths", {})
+            if not isinstance(current_widths, dict):
+                current_widths = {}
+            merged_widths = dict(current_widths)
+            for pitch, ratio in normalized.items():
+                if abs(ratio - 1.0) < 1e-9:
+                    merged_widths.pop(pitch, None)
+                else:
+                    merged_widths[pitch] = ratio
+            changes["key_widths"] = merged_widths
+
+        merged = dict(current)
+        merged.update(changes)
+
+        if not 0 <= merged["keyboard_min_pitch"] <= 127:
+            raise ValueError("keyboard_min_pitch debe estar entre 0 y 127.")
+        if not merged["keyboard_min_pitch"] <= merged["keyboard_max_pitch"] <= 127:
+            raise ValueError("keyboard_max_pitch debe estar entre min y 127.")
+        if not (
+            merged["keyboard_min_pitch"]
+            <= merged["left_max_pitch"]
+            <= merged["keyboard_max_pitch"]
+        ):
+            raise ValueError("left_max_pitch debe quedar dentro del rango del teclado.")
+        if not 0.25 <= merged["anticipation_seconds"] <= 30.0:
+            raise ValueError("anticipation_seconds debe estar entre 0.25 y 30.")
+        if not 0.1 <= merged["anticipation_scale"] <= 5.0:
+            raise ValueError("anticipation_scale debe estar entre 0.1 y 5.")
+        if not 1 <= merged["keyboard_entry_zone_eighths"] <= 7:
+            raise ValueError("keyboard_entry_zone_eighths debe estar entre 1 y 7.")
+        if not -50.0 <= merged["white_key_width_offset_percent"] <= 50.0:
+            raise ValueError("white_key_width_offset_percent debe estar entre -50 y 50.")
+        if not -50.0 <= merged["black_key_width_offset_percent"] <= 50.0:
+            raise ValueError("black_key_width_offset_percent debe estar entre -50 y 50.")
+        if not 0.1 <= merged["note_spacing"] <= 4.0:
+            raise ValueError("note_spacing debe estar entre 0.1 y 4.")
+        if not 0.1 <= merged["indicator_size"] <= 1.0:
+            raise ValueError("indicator_size debe estar entre 0.1 y 1.")
+        if not -50.0 <= merged["score_symbol_size_offset_percent"] <= 50.0:
+            raise ValueError("score_symbol_size_offset_percent debe estar entre -50 y 50.")
+        if not 0.0 <= merged["audio_volume_percent"] <= 100.0:
+            raise ValueError("audio_volume_percent debe estar entre 0 y 100.")
+
+        settings.update(**changes)
+        if {"sound_enabled", "audio_output_name", "metronome_enabled"} & set(changes):
+            self.piano_session.apply_audio_preferences()
+
+    def get_piano_settings_payload(self):
+
+        current_scene_index = -1
+        if self.current_scene in self.scenes:
+            current_scene_index = self.scenes.index(self.current_scene)
+
+        scenes = []
+        assignments = {
+            "piano_keyboard": None,
+            "piano_anticipation": None
+        }
+
+        for scene_index, scene in enumerate(self.scenes):
+            face_items = []
+            for face_index, face in enumerate(scene.faces):
+                if face.content_source == "piano_keyboard":
+                    label = "Teclado MIDI"
+                elif face.content_source == "piano_anticipation":
+                    label = "Anticipación MIDI"
+                else:
+                    label = os.path.basename(face.filename) or "Cara vacía"
+                if face.content_source in assignments:
+                    assignments[face.content_source] = {
+                        "scene_index": scene_index,
+                        "face_index": face_index
+                    }
+                face_items.append({
+                    "index": face_index,
+                    "label": label,
+                    "content_source": face.content_source
+                })
+            scenes.append({
+                "index": scene_index,
+                "name": scene.name,
+                "faces": face_items
+            })
+
+        audio_outputs = self.piano_session.list_audio_outputs()
+        selected_output = self.piano_session.settings.audio_output_name
+        selected_is_probably_silent = (
+            bool(selected_output)
+            and self.piano_session.is_probably_silent_audio_output(selected_output)
+        )
+        return {
+            "settings": self.piano_session.settings.to_dict(),
+            "audio_outputs": audio_outputs,
+            "audio_selected_available": (
+                not selected_output
+                or selected_output in audio_outputs
+            ),
+            "audio_selected_probably_silent": selected_is_probably_silent,
+            "scenes": scenes,
+            "current_scene_index": current_scene_index,
+            "surfaces": assignments
+        }
+
     def get_web_state(self):
 
         with self.web_lock:
@@ -7476,6 +9115,7 @@ class VideoMapper:
                         "file": os.path.basename(
                             face.filename
                         ),
+                        "content_source": face.content_source,
                         "flip_x": face.flip_x,
                         "flip_y": face.flip_y,
                         "rotation_degrees": face.rotation_degrees,
@@ -7595,6 +9235,28 @@ class VideoMapper:
                 self.current_scene
             )
 
+    def apply_web_control_cursor(
+        self,
+        *widgets
+    ):
+
+        cursor = "none" if self.web_control_active else ""
+
+        for widget in widgets:
+
+            if widget is None:
+                continue
+
+            try:
+
+                widget.configure(
+                    cursor=cursor
+                )
+
+            except tk.TclError:
+
+                pass
+
     def release_web_control(self):
 
         self.web_control_active = False
@@ -7607,6 +9269,10 @@ class VideoMapper:
 
         self.root.deiconify()
         self.root.lift()
+        self.apply_web_control_cursor(
+            self.root,
+            self.canvas
+        )
 
     # =========================================================
     # REPRODUCCIÓN
@@ -7625,7 +9291,11 @@ class VideoMapper:
 
         if self.piano_session.loaded:
             try:
-                self.piano_session.start()
+                self.piano_session.start(
+                    delayed=True,
+                    delay_seconds=self.piano_start_delay_seconds()
+                )
+                self.piano_delay_after_stop = False
             except (OSError, ValueError, RuntimeError) as error:
                 if not notify:
                     raise
@@ -7636,6 +9306,8 @@ class VideoMapper:
 
         self.dragging = False
         self.selected_corner = None
+        self.dragging_face_move = False
+        self.face_last_drag_scene_point = None
 
         for scene in self.scenes:
 
@@ -7673,6 +9345,8 @@ class VideoMapper:
 
         self.dragging = False
         self.selected_corner = None
+        self.dragging_face_move = False
+        self.face_last_drag_scene_point = None
 
         self.close_all_players()
         self.player_running = False
@@ -7803,6 +9477,10 @@ class VideoMapper:
         player_canvas.pack(
             fill="both",
             expand=True
+        )
+        self.apply_web_control_cursor(
+            player_window,
+            player_canvas
         )
 
         player_window.bind(

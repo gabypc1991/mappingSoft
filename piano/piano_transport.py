@@ -26,6 +26,11 @@ class PianoTransport(tk.Frame):
             command=lambda: self.command("sound", self.sound.get()),
             bg="#202020", fg="white", selectcolor="#111111"
         ).pack(side="left", padx=6)
+        tk.Button(
+            actions,
+            text="🔊",
+            command=self.open_audio_settings
+        ).pack(side="left", padx=3, pady=4)
         row = tk.Frame(self, bg="#202020")
         row.pack(fill="x")
         tk.Label(row, text="Velocidad", bg="#202020", fg="white").pack(side="left")
@@ -79,6 +84,10 @@ class PianoTransport(tk.Frame):
             + (f'\n{state["error"]}' if state["error"] else "")
         ))
         self.after_id = self.after(100, self.refresh)
+
+    def open_audio_settings(self):
+        if hasattr(self.mapper, "open_piano_settings"):
+            self.mapper.open_piano_settings(initial_tab="audio")
 
     def destroy(self):
         if self.after_id is not None:

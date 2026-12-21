@@ -15,10 +15,21 @@ let stateLoads = 0;
 
 function element(id) {
   if (!elements.has(id)) {
+    const attrs = new Map();
     elements.set(id, {
       value: 0,
+      hidden: false,
+      src: "",
       events: new Map(),
-      addEventListener(event, callback) { this.events.set(event, callback); }
+      addEventListener(event, callback) { this.events.set(event, callback); },
+      setAttribute(name, value) {
+        attrs.set(name, String(value));
+        if (name === "src") this.src = String(value);
+      },
+      getAttribute(name) {
+        if (name === "src") return this.src;
+        return attrs.has(name) ? attrs.get(name) : null;
+      }
     });
   }
   return elements.get(id);
@@ -37,6 +48,14 @@ const context = vm.createContext({
     return new Promise((resolve) => responses.push(resolve));
   }
 });
+context.apiWithProjectGuard = async (url, options) => {
+  const response = await context.fetch(url, options);
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.error || "Error en solicitud.");
+  }
+  return data;
+};
 vm.runInContext(
   source.slice(source.indexOf("let pianoState"), source.indexOf("const LONG_PRESS_MS"))
   + source.slice(source.indexOf("function pianoTime")),
@@ -55,8 +74,28 @@ function flush() {
 }
 
 async function run() {
-  context.syncPianoControls(playback);
+  context.syncPianoControls({
+    ...playback,
+    metronome_enabled: true,
+    metronome_subdivision: "eighth",
+    score_note_duration_line_enabled: true,
+    metronome_subdivision_options: [
+      { key: "quarter", label: "1/4 · Negra" },
+      { key: "eighth", label: "1/8 · Corchea" }
+    ]
+  });
+  assert.equal(element("pianoMetronomeEnabled").checked, true);
+  assert.equal(element("pianoMetronomeSubdivision").value, "eighth");
+  assert.equal(element("scoreNoteDurationLineToggleTransport").checked, true);
+  assert.equal(element("scoreNoteDurationLineToggleEditor").checked, true);
   assert.equal(element("pianoCommands").hidden, false);
+  const durationLineOff = context.setScoreNoteDurationLineEnabled(false);
+  respond({ settings: { score_note_duration_line_enabled: false } });
+  await durationLineOff;
+  assert.equal(requests.at(-1).body.settings.score_note_duration_line_enabled, false);
+  assert.equal(element("scoreNoteDurationLineToggleTransport").checked, false);
+  assert.equal(element("scoreNoteDurationLineToggleEditor").checked, false);
+  const seekRequestStart = requests.length;
   const slider = element("pianoPosition");
   slider.events.get("pointerdown")();
   for (const position of [1, 2, 3]) {
@@ -66,7 +105,7 @@ async function run() {
   assert.equal(timers.size, 1);
   timers.values().next().value();
   timers.clear();
-  assert.equal(requests[0].body.value, 3);
+  assert.equal(requests[seekRequestStart].body.value, 3);
   for (const position of [4, 5]) {
     slider.value = position;
     slider.events.get("input")();
@@ -75,8 +114,8 @@ async function run() {
   assert.equal(slider.value, 5);
   respond({ ...playback, position: 3 });
   await flush();
-  assert.equal(requests.length, 2);
-  assert.equal(requests[1].body.value, 5);
+  assert.equal(requests.length, seekRequestStart + 2);
+  assert.equal(requests[seekRequestStart + 1].body.value, 5);
   assert.equal(slider.value, 5);
   respond({ ...playback, position: 5 });
   await flush();
@@ -105,6 +144,88 @@ async function run() {
   assert.equal(element("pianoError").textContent, "Velocidad fuera de rango.");
   context.syncPianoControls(playback);
   assert.equal(element("pianoError").textContent, "Velocidad fuera de rango.");
+  const stream = element("stream");
+  stream.src = "/stream/editor";
+  context.state = { execution_mode: true, piano: { source_mode: "score" } };
+  context.syncPianoControls({ ...playback, source_mode: "score", active_score_id: "" });
+  context.renderScoreExecutionViewer();
+  assert.equal(stream.src, "");
+  context.state = { execution_mode: false, piano: { source_mode: "midi" } };
+  context.renderScoreExecutionViewer();
+  assert.match(stream.src, /^\/stream\/editor\?_=/);
+  const pagedScore = {
+    page_count: 2,
+    systems_per_page: 5,
+    time_signature: [4, 4],
+    events: [
+      { id: "evt-1", page: 1, start_beat: 2, duration_beats: 1, note_type: "quarter", staff: "treble", pitch: 60 },
+      { id: "evt-2", page: 1, start_beat: 4, duration_beats: 1, note_type: "quarter", staff: "treble", pitch: 64 }
+    ]
+  };
+  const typeMap = { quarter: { is_rest: false, beats: 1 } };
+  const palette = {
+    left_upcoming_color: "#ffd28a",
+    left_active_color: "#ff6b00",
+    right_upcoming_color: "#a8dcff",
+    right_active_color: "#0066ff"
+  };
+  assert.equal(context.scoreStemDownFromStep(3), false);
+  assert.equal(context.scoreStemDownFromStep(4), true);
+  assert.equal(context.scoreEventStemDown({}, 5), true);
+  assert.equal(context.scoreEventStemDown({ stem_down: false }, 6), false);
+  assert.equal(context.scorePageCount({ page_count: 3, events: [] }), 3);
+  assert.equal(context.scoreEventAbsoluteStartBeat(pagedScore.events[0], 80), 82);
+  const pagedHighlight = context.buildScoreHighlightMap(pagedScore, typeMap, 82.25);
+  assert.equal(pagedHighlight.nextStartByStaff.treble, 84);
+  assert.equal(
+    context.scoreEventHighlightColor(pagedScore.events[0], typeMap.quarter, pagedHighlight, palette),
+    palette.right_active_color
+  );
+  assert.equal(
+    context.scoreEventHighlightColor(pagedScore.events[1], typeMap.quarter, pagedHighlight, palette),
+    palette.right_upcoming_color
+  );
+  context.syncPianoControls({ ...playback, score_symbol_size_offset_percent: 5 });
+  const pulseMiddle = context.pulseScoreSymbolSizeOffset();
+  respond({ settings: { score_symbol_size_offset_percent: 4.99 } });
+  await flush();
+  respond({ settings: { score_symbol_size_offset_percent: 5 } });
+  await pulseMiddle;
+  const middlePulseRequests = requests.slice(-2).map((item) => item.body.settings.score_symbol_size_offset_percent);
+  assert.ok(Math.abs(middlePulseRequests[0] - 4.99) < 1e-9);
+  assert.ok(Math.abs(middlePulseRequests[1] - 5) < 1e-9);
+  context.syncPianoControls({ ...playback, score_symbol_size_offset_percent: -50 });
+  const pulseMin = context.pulseScoreSymbolSizeOffset();
+  respond({ settings: { score_symbol_size_offset_percent: -49.99 } });
+  await flush();
+  respond({ settings: { score_symbol_size_offset_percent: -50 } });
+  await pulseMin;
+  const minPulseRequests = requests.slice(-2).map((item) => item.body.settings.score_symbol_size_offset_percent);
+  assert.ok(Math.abs(minPulseRequests[0] - (-49.99)) < 1e-9);
+  assert.ok(Math.abs(minPulseRequests[1] - (-50)) < 1e-9);
+  context.state = { execution_mode: true, piano: { source_mode: "score" } };
+  element("scoreAutoPulseToggle").checked = false;
+  assert.equal(await context.runScoreAutoPulseTick(), false);
+  assert.equal(element("scoreAutoPulseStatus").hidden, true);
+  element("scoreAutoPulseToggle").checked = true;
+  context.syncPianoControls({ ...playback, source_mode: "score", score_symbol_size_offset_percent: 5 });
+  assert.equal(element("scoreAutoPulseStatus").textContent, "Auto 🔄 activo");
+  const autoPulseRequestStart = requests.length;
+  const expectedMetronomeEnabled = Boolean(element("pianoMetronomeEnabled").checked);
+  const autoPulse = context.runScoreAutoPulseTick();
+  respond({
+    ...playback,
+    source_mode: "score",
+    metronome_enabled: expectedMetronomeEnabled
+  });
+  assert.equal(await autoPulse, true);
+  assert.equal(requests.length, autoPulseRequestStart + 1);
+  const autoPulseRequest = requests.at(-1);
+  assert.equal(autoPulseRequest.body.action, "metronome_enabled");
+  assert.equal(autoPulseRequest.body.value, expectedMetronomeEnabled);
+  context.state = { execution_mode: false, piano: { source_mode: "midi" } };
+  context.refreshScoreAutoPulseStatus();
+  assert.equal(element("scoreAutoPulseStatus").textContent, "Auto 🔄 en espera");
   assert.equal(context.pianoTime(59.999), "01:00.00");
   console.log("Web MIDI: coalesced ordered seeks in Play/Pausa, polling and errors OK.");
 }

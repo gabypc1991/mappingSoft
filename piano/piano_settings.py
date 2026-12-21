@@ -5,6 +5,11 @@ import threading
 DEFAULT_SETTINGS = {
     "midi_file": "",
     "sound_enabled": False,
+    "metronome_enabled": False,
+    "metronome_subdivision": "quarter",
+    "audio_output_name": "",
+    "audio_muted": False,
+    "audio_volume_percent": 100.0,
     "selected_tracks": [],
     "left_max_pitch": 59,
     "manual_hands": {},
@@ -23,8 +28,13 @@ DEFAULT_SETTINGS = {
     "anticipation_seconds": 5.0,
     "anticipation_scale": 1.0,
     "keyboard_entry_zone_eighths": 4,
+    "white_key_width_offset_percent": 0.0,
+    "black_key_width_offset_percent": 0.0,
+    "keyboard_progressive_upcoming_fill": True,
     "note_spacing": 1.0,
     "indicator_size": 0.8,
+    "score_symbol_size_offset_percent": 0.0,
+    "score_note_duration_line_enabled": False,
     "anticipation_orientation": "vertical",
     "key_widths": {}
 }
@@ -72,8 +82,12 @@ class PianoSettings:
         bounded_float("anticipation_seconds", 5.0, 0.25, 30.0)
         bounded_float("anticipation_scale", 1.0, 0.1, 5.0)
         bounded_int("keyboard_entry_zone_eighths", 4, 1, 7)
+        bounded_float("white_key_width_offset_percent", 0.0, -50.0, 50.0)
+        bounded_float("black_key_width_offset_percent", 0.0, -50.0, 50.0)
         bounded_float("note_spacing", 1.0, 0.1, 4.0)
         bounded_float("indicator_size", 0.8, 0.1, 1.0)
+        bounded_float("score_symbol_size_offset_percent", 0.0, -50.0, 50.0)
+        bounded_float("audio_volume_percent", 100.0, 0.0, 100.0)
 
         if data.get("note_notation") not in ("C", "DO"):
             data["note_notation"] = "C"
@@ -82,10 +96,28 @@ class PianoSettings:
         for key, default in (
             ("show_note_names", True),
             ("show_midi_numbers", False),
-            ("sound_enabled", False)
+            ("sound_enabled", False),
+            ("metronome_enabled", False),
+            ("audio_muted", False),
+            ("keyboard_progressive_upcoming_fill", True),
+            ("score_note_duration_line_enabled", False)
         ):
             if not isinstance(data.get(key), bool):
                 data[key] = default
+        if data.get("metronome_subdivision") not in (
+            "whole",
+            "half",
+            "quarter",
+            "eighth",
+            "eighth_triplet",
+            "sixteenth",
+            "thirty_second"
+        ):
+            data["metronome_subdivision"] = "quarter"
+        output_name = data.get("audio_output_name")
+        if not isinstance(output_name, str):
+            output_name = ""
+        data["audio_output_name"] = output_name.strip()
         if not isinstance(data.get("manual_hands"), dict):
             data["manual_hands"] = {}
         data["manual_hands"] = {
