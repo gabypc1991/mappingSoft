@@ -36,7 +36,9 @@ espacio en modos horizontal y vertical. Durante
 Play, el autoscroll solo sigue automáticamente la hoja activa (izquierda cuando
 hay dos hojas, o la única visible en modo vertical); la hoja derecha queda en
 control manual del usuario y se reinicia arriba cuando cambia de página. En
-Pausa/Stop se mantiene la posición de scroll que deje el usuario hasta reanudar
+la última página, esa hoja pasa a la izquierda y la derecha queda vacía para
+mantener el autoscroll en la hoja activa.
+En Pausa/Stop se mantiene la posición de scroll que deje el usuario hasta reanudar
 reproducción.
 En esta vista, la nota actual y la próxima se resaltan en la hoja usando los
 mismos colores configurados para teclas activas/próximas de cada mano. El

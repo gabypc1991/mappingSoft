@@ -7203,10 +7203,20 @@ function renderScoreExecutionViewer() {
     }
   }
 
-  const leftPage = startPage;
-  const rightPage = singlePageLayout
+  const currentSystemIndex = scoreExecutionCurrentSystemIndex(scoreExecScore, pageLayouts);
+  const currentPageIndex = pageLayouts.length > 0
+    ? scorePageForSystemIndex(pageLayouts, currentSystemIndex)
+    : Math.max(0, Math.min(totalPages - 1, startPage));
+
+  let leftPage = startPage;
+  let rightPage = singlePageLayout
     ? Math.max(0, Math.min(totalPages - 1, leftPage))
     : Math.min(totalPages - 1, startPage + 1);
+  if (!singlePageLayout && !previewActive && currentPageIndex >= totalPages - 1) {
+    leftPage = totalPages - 1;
+    rightPage = null;
+  }
+  const hasRightPage = !singlePageLayout && Number.isInteger(rightPage);
   const drawInfoByPage = new Map();
   if (pagesExpanded) {
     if (singlePageLayout) {
@@ -7232,11 +7242,14 @@ function renderScoreExecutionViewer() {
         canvasLeft.hidden = false;
       }
       if (canvasRight) {
-        canvasRight.hidden = false;
+        canvasRight.hidden = !hasRightPage;
       }
-      if (scoreExecLastRightPageIndex !== rightPage) {
+      if (hasRightPage && scoreExecLastRightPageIndex !== rightPage) {
         rightScroll.scrollTop = 0;
         scoreExecLastRightPageIndex = rightPage;
+      } else if (!hasRightPage) {
+        rightScroll.scrollTop = 0;
+        scoreExecLastRightPageIndex = null;
       }
     }
     if (!singlePageLayout) {
@@ -7245,12 +7258,13 @@ function renderScoreExecutionViewer() {
         drawInfoByPage.set(leftPage, leftInfo);
       }
     }
-    const rightInfo = drawScoreExecutionCanvas(canvasRight, scoreExecScore, rightPage, renderOptions);
-    if (rightInfo) {
-      drawInfoByPage.set(rightPage, rightInfo);
+    if (singlePageLayout || hasRightPage) {
+      const rightInfo = drawScoreExecutionCanvas(canvasRight, scoreExecScore, rightPage, renderOptions);
+      if (rightInfo) {
+        drawInfoByPage.set(rightPage, rightInfo);
+      }
     }
   }
-  const currentSystemIndex = scoreExecutionCurrentSystemIndex(scoreExecScore, pageLayouts);
   if (pagesExpanded) {
     if (singlePageLayout) {
       autoScrollScoreExecutionPage(
@@ -7274,7 +7288,9 @@ function renderScoreExecutionViewer() {
   }
   pageInfo.textContent = singlePageLayout
     ? `Página ${rightPage + 1} / ${totalPages}`
-    : `Páginas ${leftPage + 1}-${rightPage + 1} / ${totalPages}`;
+    : (hasRightPage
+      ? `Páginas ${leftPage + 1}-${rightPage + 1} / ${totalPages}`
+      : `Página ${leftPage + 1} / ${totalPages}`);
   message.textContent = previewActive
     ? "Vista previa manual temporal (2s)."
     : "Sincronizado con la reproducción actual.";
