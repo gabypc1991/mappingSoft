@@ -26,17 +26,25 @@ El editor web permite configurar claves por partitura (superior e inferior:
 Sol/Fa/Do) y muestra íconos de clave para cada pentagrama con mayor separación
 visual entre manos.
 Los símbolos de partitura (claves, notas y silencios) intentan cargarse desde
-`static/assets/score-symbols/*.png` (17 archivos monocromo); si falta alguno,
+`static/assets/score-symbols/*.png` (19 archivos monocromo, incluyendo bemol y sostenido); si falta alguno,
 el render usa automáticamente el dibujo vectorial/textual previo como fallback.
 Cuando la fuente activa es una partitura y se entra en ejecución web, el panel
-principal muestra dos páginas en paralelo con zoom, desplazamiento y navegación
-manual temporal (vista previa de 2 segundos). En esa vista, la nota actual y la
-nota próxima se resaltan en la hoja usando los mismos colores configurados para
-teclas activas/próximas de cada mano. El refresco de transporte (tiempo/slider)
-y el render de partitura corren en ciclos separados para sostener la
-sincronización en tiempo real incluso en partituras largas. Mientras esta vista
-de partitura está visible, el stream MJPEG del panel web se detiene; al volver
-al modo espejo se reanuda automáticamente.
+principal muestra dos páginas en paralelo (o una en modo vertical) ocupando el
+ancho disponible, con scroll vertical independiente por hoja y navegación manual temporal
+(vista previa de 2 segundos). El panel de hojas es desplegable para administrar
+espacio en modos horizontal y vertical. Durante
+Play, el autoscroll solo sigue automáticamente la hoja activa (izquierda cuando
+hay dos hojas, o la única visible en modo vertical); la hoja derecha queda en
+control manual del usuario y se reinicia arriba cuando cambia de página. En
+Pausa/Stop se mantiene la posición de scroll que deje el usuario hasta reanudar
+reproducción.
+En esta vista, la nota actual y la próxima se resaltan en la hoja usando los
+mismos colores configurados para teclas activas/próximas de cada mano. El
+refresco de transporte (tiempo/slider) y el render de partitura corren en
+ciclos separados para sostener la sincronización en tiempo real incluso en
+partituras largas. Mientras esta vista de partitura está visible, el stream
+MJPEG del panel web se detiene; al volver al modo espejo se reanuda
+automáticamente.
 Tanto en la ejecución web de partitura como en el editor de partitura hay
 controles `Símbolos -% / Reset / +%` para ajustar el tamaño de claves, notas y
 silencios en pasos de 1% (rango -50% a +50%). El mismo ajuste escala también
@@ -56,7 +64,9 @@ muestra solo para la nota activa; en edición se muestra para todas las notas
 Desde la web, el botón **Ajustes Piano** permite configurar colores (izquierda,
 derecha, próximas, activas e incorrecta), opciones de teclado/anticipación
 (rango, nomenclatura, etiquetas, zona de ingreso, escala, orientación y relleno
-progresivo en teclas próximas), además de anchos de tecla globales
+progresivo en teclas próximas), compensación de afinación en semitonos
+(`keyboard_semitone_offset`, de -4 a +4; `+2` compensa un piano que suena +2
+desplazando mapping/audio 2 semitonos hacia abajo), además de anchos de tecla globales
 (blancas/negras) e individuales por nota con selección múltiple, y
 anclaje de ajuste en el borde izquierdo (el cambio de ancho total se aplica
 hacia la derecha para offsets globales). En el ajuste individual, cada cambio
@@ -111,7 +121,7 @@ ejecución y se limpia al guardar o cerrar el panel de ajustes.
   seleccionada se controla con el campo **Hoja** y el botón `+` agrega una nueva
   hoja persistente en la partitura aunque todavía no tenga notas.
   La hoja
-  se pagina dinámicamente por altura disponible, con máximo 6 renglones por
+  se pagina dinámicamente por altura disponible, con máximo 5 renglones por
   página, contemplando notas externas y separación entre manos/renglones. El
   editor y la visualización web usan proporción vertical de hoja oficio para
   evitar compresión y dibujan líneas adicionales para notas fuera del pentagrama.
@@ -126,6 +136,32 @@ ejecución y se limpia al guardar o cerrar el panel de ajustes.
   de inserción real de la próxima nota (snap temporal y de altura). El render de
   símbolos de nota usa anclaje en la cabeza de la nota para mantener alineación
   estable con el pentagrama incluso al cambiar tamaño de símbolos.
+  La ventana principal suma un bloque **Reproducción** con toggle
+  **Modo: Edición / Modo: Reproducción** y transporte `▶️ ⏸️ ⏹️ ◀️| |▶️`.
+  En modo reproducción se ocultan los botones `✏️`, se habilita el flujo de
+  reproducción del borrador actual del editor (sin guardar), y el click sobre
+  el pentagrama durante Play pausa y reposiciona en ese punto. El step avanza o
+  retrocede por la subdivisión mínima detectada en la partitura (incluye
+  silencios); hacia adelante emite sonido solo si hay nota activa en el paso,
+  hacia atrás solo actualiza visualización.
+  La hoja principal también muestra una guía punteada horizontal/vertical
+  anclada al pentagrama; en reproducción, la posición del cursor gobierna el
+  teclado y la anticipación del mapping como en ejecución (notas activas y
+  próximas por tiempo), incluso cuando no hay nota activa en el instante.
+  En el editor individual hay un toggle `🎵👁 Ver nota en mapping` para
+  previsualizar la nota bajo el mouse en el teclado con color por mano.
+  Al insertar una nota, se emite un pulso de sonido en esa posición, la tecla
+  parpadea dos veces y la anticipación se actualiza con las notas futuras.
+  El editor individual también incluye selector de alteración
+  (**Natural/Bemol/Sostenido**): al agregar, aplica la alteración en la nota
+  nueva; y en modo agregar, hacer click sobre una nota existente permite editar
+  su alteración de forma rápida. La conversión MIDI→partitura mantiene
+  preferencia visual en bemol para teclas negras (base preparada para
+  sostenidos).
+  Tanto en modo reproducción de partitura como en el editor individual de
+  renglón se ocultan el borde de pantalla y los bordes/guías de superficies del
+  editor visual; en el editor individual también se ocultan la gráfica base del
+  teclado y los textos de notas, dejando solo la visualización musical activa.
 - **Sonido opcional:** la casilla Sonido usa:
   - **Windows:** salida MIDI predeterminada por WinMM (sin dependencias extra).
   - **Linux Debian:** backend MIDI mediante `mido` + `python-rtmidi`.

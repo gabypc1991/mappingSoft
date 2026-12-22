@@ -18,6 +18,7 @@ DEFAULT_SETTINGS = {
     "show_midi_numbers": False,
     "keyboard_min_pitch": 21,
     "keyboard_max_pitch": 108,
+    "keyboard_semitone_offset": 0,
     "left_color": "#ff9f43",
     "right_color": "#3da5ff",
     "left_upcoming_color": "#ffd28a",
@@ -79,6 +80,7 @@ class PianoSettings:
         bounded_int("keyboard_min_pitch", 21, 0, 127)
         bounded_int("keyboard_max_pitch", 108, data["keyboard_min_pitch"], 127)
         bounded_int("left_max_pitch", 59, data["keyboard_min_pitch"], data["keyboard_max_pitch"])
+        bounded_int("keyboard_semitone_offset", 0, -4, 4)
         bounded_float("anticipation_seconds", 5.0, 0.25, 30.0)
         bounded_float("anticipation_scale", 1.0, 0.1, 5.0)
         bounded_int("keyboard_entry_zone_eighths", 4, 1, 7)

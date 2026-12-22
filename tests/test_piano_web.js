@@ -173,6 +173,11 @@ async function run() {
   assert.equal(context.scoreStemDownFromStep(4), true);
   assert.equal(context.scoreEventStemDown({}, 5), true);
   assert.equal(context.scoreEventStemDown({ stem_down: false }, 6), false);
+  assert.equal(context.scorePitchFromNaturalAndAccidental(62, "flat"), 61);
+  assert.equal(context.scorePitchFromNaturalAndAccidental(60, "flat"), null);
+  assert.equal(context.scorePitchFromNaturalAndAccidental(60, "sharp"), 61);
+  assert.equal(context.scoreDisplayPitchForEvent({ pitch: 61, accidental: "flat" }, 60), 62);
+  assert.equal(context.scoreDisplayPitchForEvent({ pitch: 61, accidental: "sharp" }, 60), 60);
   assert.equal(context.scorePageCount({ page_count: 3, events: [] }), 3);
   assert.equal(context.scoreEventAbsoluteStartBeat(pagedScore.events[0], 80), 82);
   const pagedHighlight = context.buildScoreHighlightMap(pagedScore, typeMap, 82.25);

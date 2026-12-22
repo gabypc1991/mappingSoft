@@ -300,10 +300,22 @@ class PianoSettingsDialog:
             range_row, from_=0, to=127, textvariable=self.keyboard_max_var, width=6
         ).pack(side="left", padx=3)
 
-        self._label(parent, "Proporción horizontal por tecla:", 4)
+        self._label(parent, "Compensación afinación (+2 baja 2):", 4)
+        self.keyboard_semitone_offset_var = tk.IntVar(
+            value=getattr(self.settings, "keyboard_semitone_offset", 0)
+        )
+        ttk.Spinbox(
+            parent,
+            from_=-4,
+            to=4,
+            textvariable=self.keyboard_semitone_offset_var,
+            width=8
+        ).grid(row=4, column=1, sticky="w", padx=6, pady=4)
+
+        self._label(parent, "Proporción horizontal por tecla:", 5)
         holder = tk.Frame(parent, bg="#202020")
-        holder.grid(row=5, column=0, columnspan=2, sticky="nsew", padx=6, pady=6)
-        parent.grid_rowconfigure(5, weight=1)
+        holder.grid(row=6, column=0, columnspan=2, sticky="nsew", padx=6, pady=6)
+        parent.grid_rowconfigure(6, weight=1)
         self.width_canvas = tk.Canvas(
             holder, bg="#202020", highlightthickness=0, height=280
         )
@@ -326,7 +338,7 @@ class PianoSettingsDialog:
         self._populate_key_widths()
 
         color_frame = tk.Frame(parent, bg="#202020")
-        color_frame.grid(row=6, column=0, columnspan=2, sticky="ew", padx=4, pady=4)
+        color_frame.grid(row=7, column=0, columnspan=2, sticky="ew", padx=4, pady=4)
         self.color_buttons = {}
         for index, (key, label) in enumerate(self.COLORS):
             button = tk.Button(
@@ -914,6 +926,7 @@ class PianoSettingsDialog:
                 note_notation=self.notation_var.get(),
                 keyboard_min_pitch=int(self.keyboard_min_var.get()),
                 keyboard_max_pitch=int(self.keyboard_max_var.get()),
+                keyboard_semitone_offset=int(self.keyboard_semitone_offset_var.get()),
                 anticipation_orientation=self.orientation_var.get(),
                 keyboard_entry_zone_eighths=int(self.entry_zone_var.get().split("/", 1)[0]),
                 **{

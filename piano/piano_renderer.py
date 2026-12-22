@@ -186,7 +186,6 @@ def render_keyboard(
                 upcoming_progress[note.pitch] = progress
 
     border = (85, 85, 85)
-    highlight_color = (255, 255, 0)
     highlight_fill_alpha = 0.45
 
     def note_active_fill(pitch, default):
@@ -200,9 +199,10 @@ def render_keyboard(
             return None, 0.0
         return hand_state_color(settings, hand_for_pitch(settings, pitch), "upcoming"), progress
 
-    def draw_highlight(x0, y0, x1, y1):
+    def draw_highlight(pitch, x0, y0, x1, y1):
         if x1 <= x0 or y1 <= y0:
             return
+        highlight_color = hand_state_color(settings, hand_for_pitch(settings, pitch), "active")
         region = image[y0:y1 + 1, x0:x1 + 1]
         tint = np.full_like(region, highlight_color)
         cv2.addWeighted(
@@ -230,10 +230,10 @@ def render_keyboard(
             fill_height = max(1, int(round(height * progress)))
             fill_height = min(height, fill_height)
             cv2.rectangle(image, (draw_x0, 0), (draw_x1, fill_height - 1), upcoming_fill, -1)
+        if pitch in highlighted:
+            draw_highlight(pitch, draw_x0, 0, draw_x1, height - 1)
         if show_keys:
             cv2.rectangle(image, (draw_x0, 0), (draw_x1, height - 1), border, 1)
-            if pitch in highlighted:
-                draw_highlight(draw_x0, 0, draw_x1, height - 1)
         if show_keys and settings.show_note_names and draw_x1 - draw_x0 + 1 >= 18:
             label = note_name(pitch, settings.note_notation)
             cv2.putText(
@@ -284,10 +284,10 @@ def render_keyboard(
             fill_height = max(1, int(round((key_height + 1) * progress)))
             fill_height = min(key_height + 1, fill_height)
             cv2.rectangle(image, (draw_x0, 0), (draw_x1, fill_height - 1), upcoming_fill, -1)
+        if pitch in highlighted:
+            draw_highlight(pitch, draw_x0, 0, draw_x1, key_height)
         if show_keys:
             cv2.rectangle(image, (draw_x0, 0), (draw_x1, key_height), border, 1)
-            if pitch in highlighted:
-                draw_highlight(draw_x0, 0, draw_x1, key_height)
         if show_keys and settings.show_note_names and draw_x1 - draw_x0 + 1 >= 24 and height >= 80:
             cv2.putText(
                 image, note_name(pitch, settings.note_notation),

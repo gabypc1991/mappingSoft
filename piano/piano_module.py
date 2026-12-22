@@ -25,9 +25,11 @@ from piano.piano_renderer import (
 )
 from piano.piano_settings import PianoSettings
 from piano.score_model import (
+    ACCIDENTAL_OPTIONS,
     CLEF_OPTIONS,
     DEFAULT_TEMPO,
     MEASURES_PER_SYSTEM,
+    NOTE_TYPE_MAP,
     NOTE_TYPES,
     SYSTEMS_PER_PAGE,
     beats_per_measure,
@@ -214,6 +216,27 @@ class PianoSession:
         with self._lock:
             return self._use_project_midi_unlocked(midi_reference)
 
+    def _apply_keyboard_semitone_offset_unlocked(self, notes):
+        try:
+            semitone_offset = int(getattr(self.settings, "keyboard_semitone_offset", 0))
+        except (TypeError, ValueError):
+            semitone_offset = 0
+        semitone_offset = max(-4, min(4, semitone_offset))
+        if semitone_offset == 0:
+            return tuple(notes)
+        adjusted = []
+        for note in notes:
+            shifted_pitch = max(0, min(127, int(note.pitch) - semitone_offset))
+            adjusted.append(note.__class__(
+                pitch=shifted_pitch,
+                start=note.start,
+                end=note.end,
+                velocity=note.velocity,
+                track=note.track,
+                channel=note.channel
+            ))
+        return tuple(adjusted)
+
     def _apply_source(self):
         selected = ()
         duration = 0.0
@@ -244,6 +267,7 @@ class PianoSession:
             duration = self.midi_file.duration
             self._loaded = True
 
+        selected = self._apply_keyboard_semitone_offset_unlocked(selected)
         self.engine = MidiEngine(duration)
         self._rebuild_schedule(selected)
 
@@ -427,6 +451,59 @@ class PianoSession:
                     normalized.add(value)
             self._preview_highlight_pitches = tuple(sorted(normalized))
 
+    def set_transient_score(self, score_data, keep_position=True, keep_playback=True):
+        with self._lock:
+            previous_position = self.engine.current_time() if keep_position else 0.0
+            previous_speed = self.engine.speed
+            was_playing = bool(self.engine.playing) and bool(keep_playback)
+            score = sanitize_score(score_data, index=0)
+            self.scores = [score]
+            self.active_score_id = score["id"]
+            self._set_source_mode("score")
+            self.midi_file = None
+            self.load_warning = ""
+            self._apply_source()
+            self.engine.set_speed(previous_speed)
+            self.engine.seek(previous_position)
+            if was_playing and self.engine.duration > 0.0:
+                self.engine.play()
+            else:
+                self.engine.pause()
+            self.audio.request_reset()
+            return copy_score(score)
+
+    def active_pitches_at(self, seconds):
+        with self._lock:
+            position = max(0.0, min(self.engine.duration, float(seconds)))
+            pitches = {
+                int(note.pitch)
+                for note in self._render_notes
+                if note.start <= position < note.end
+            }
+            return tuple(sorted(pitches))
+
+    def minimum_step_seconds(self, fallback_beats=0.25):
+        with self._lock:
+            score = self._active_score()
+            if score is None:
+                return max(0.01, float(fallback_beats))
+            tempo = max(20.0, min(280.0, float(score.get("tempo", DEFAULT_TEMPO))))
+            default_beats = max(0.0625, float(fallback_beats))
+            min_beats = None
+            for event in score.get("events", []):
+                info = NOTE_TYPE_MAP.get(event.get("note_type"), {})
+                beats = info.get("beats", event.get("duration_beats", default_beats))
+                try:
+                    beats_value = float(beats)
+                except (TypeError, ValueError):
+                    continue
+                beats_value = max(0.0625, beats_value)
+                if min_beats is None or beats_value < min_beats:
+                    min_beats = beats_value
+            if min_beats is None:
+                min_beats = default_beats
+            return max(0.01, min_beats * (60.0 / tempo))
+
     def _rebuild_schedule(self, notes):
         self._render_notes = tuple(notes)
         self._note_starts = tuple(note.start for note in self._render_notes)
@@ -598,7 +675,7 @@ class PianoSession:
             hands = self.note_hands() if role == "piano_anticipation" else None
             highlight_pitches = (
                 self._preview_highlight_pitches
-                if role == "piano_keyboard" and not playback
+                if role == "piano_keyboard"
                 else ()
             )
 
@@ -1135,6 +1212,7 @@ class PianoSession:
                     "note_type": note_type,
                     "staff": staff,
                     "pitch": int(note.pitch),
+                    "accidental": "flat" if int(note.pitch) % 12 in (1, 3, 6, 8, 10) else "natural",
                     "velocity": max(1, min(127, int(note.velocity)))
                 })
 
@@ -1189,6 +1267,7 @@ class PianoSession:
                     "note_type": event["note_type"],
                     "staff": event["staff"],
                     "pitch": event["pitch"],
+                    "accidental": event.get("accidental"),
                     "velocity": event["velocity"]
                 })
 
@@ -1216,6 +1295,16 @@ class PianoSession:
                         "is_rest": is_rest
                     }
                     for key, label, beats, is_rest in NOTE_TYPES
+                ],
+                "accidental_options": [
+                    {
+                        "key": key,
+                        "label": (
+                            "Natural" if key == "natural"
+                            else ("Bemol" if key == "flat" else "Sostenido")
+                        )
+                    }
+                    for key in ACCIDENTAL_OPTIONS
                 ],
                 "defaults": {
                     "tempo": DEFAULT_TEMPO,

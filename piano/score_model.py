@@ -26,6 +26,7 @@ NOTE_TYPES = (
     ("thirty_second_rest", "Silencio de fusa", 0.125, True),
     ("sixty_fourth_rest", "Silencio de semifusa", 0.0625, True),
 )
+ACCIDENTAL_OPTIONS = ("natural", "flat", "sharp")
 
 NOTE_TYPE_MAP = {
     key: {
@@ -93,6 +94,29 @@ def _auto_stem_down(staff, pitch, upper_clef="sol", lower_clef="fa"):
         anchor = _CLEF_ANCHOR_PITCH.get(upper_clef, _CLEF_ANCHOR_PITCH["sol"])
     steps = _steps_from_pitch(anchor, int(pitch))
     return steps >= 4
+
+
+def _is_black_pitch(pitch):
+    return int(pitch) % 12 in (1, 3, 6, 8, 10)
+
+
+def _default_accidental_for_pitch(pitch):
+    if _is_black_pitch(int(pitch)):
+        return "flat"
+    return "natural"
+
+
+def _normalize_accidental_for_pitch(value, pitch):
+    if not isinstance(pitch, int):
+        return "natural"
+    normalized = str(value or "").strip().lower()
+    if normalized not in ACCIDENTAL_OPTIONS:
+        normalized = _default_accidental_for_pitch(pitch)
+    if _is_black_pitch(pitch):
+        if normalized == "natural":
+            return _default_accidental_for_pitch(pitch)
+        return normalized
+    return "natural"
 
 
 def default_score(name=None):
@@ -175,11 +199,14 @@ def sanitize_score(data, index=0):
                 staff = "treble"
             pitch = raw.get("pitch")
             stem_down = raw.get("stem_down")
+            accidental = raw.get("accidental")
             if note_info["is_rest"]:
                 pitch = None
                 stem_down = None
+                accidental = None
             else:
                 pitch = _bounded_int(pitch, 60, 0, 127)
+                accidental = _normalize_accidental_for_pitch(accidental, pitch)
                 if isinstance(stem_down, bool):
                     stem_down = stem_down
                 else:
@@ -202,7 +229,8 @@ def sanitize_score(data, index=0):
                 "note_type": note_type,
                 "staff": staff,
                 "pitch": pitch,
-                "velocity": velocity
+                "velocity": velocity,
+                "accidental": accidental
             }
             if stem_down is not None:
                 event["stem_down"] = bool(stem_down)
@@ -253,13 +281,17 @@ def score_to_notes(score):
     signature = _sanitize_time_signature(score.get("time_signature"))
     page_span = beats_per_page(signature, systems_per_page(score))
     notes = []
+    timeline_duration = 0.0
     for event in score.get("events", []):
         info = NOTE_TYPE_MAP.get(event.get("note_type"))
-        if info is None or info["is_rest"]:
+        if info is None:
             continue
         start = (event.get("page", 0) * page_span + event.get("start_beat", 0.0)) * seconds_per_beat
         duration = max(0.0625, float(event.get("duration_beats", info["beats"])))
         end = start + duration * seconds_per_beat
+        timeline_duration = max(timeline_duration, end)
+        if info["is_rest"]:
+            continue
         notes.append(MidiNote(
             pitch=int(event.get("pitch", 60)),
             start=float(start),
@@ -269,9 +301,7 @@ def score_to_notes(score):
             channel=0
         ))
     notes.sort(key=lambda item: (item.start, item.pitch))
-    duration = 0.0
-    if notes:
-        duration = max(note.end for note in notes)
+    duration = timeline_duration
     return tuple(notes), duration
 
 

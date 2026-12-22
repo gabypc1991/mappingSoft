@@ -114,6 +114,23 @@ body {
   gap: 0.5rem;
 }
 
+.side-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.side-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.vertical-toolbar-toggle {
+  display: none;
+}
+
 .side-group {
   padding: 0.65rem;
   margin-bottom: 0.75rem;
@@ -323,18 +340,72 @@ body {
 .score-exec-pages {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.score-exec-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.score-exec-panel-pages {
+  flex: 1;
+  min-height: 0;
+}
+
+.score-exec-panel-toggle {
+  border: 1px solid rgba(140, 212, 255, 0.24);
+  border-radius: 8px;
+  background: rgba(15, 27, 44, 0.55);
+  color: #d3e6ff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: left;
+  padding: 0.35rem 0.55rem;
+}
+
+.score-exec-panel-toggle:hover {
+  background: rgba(23, 40, 64, 0.7);
+}
+
+.score-exec-panel-body {
+  min-height: 0;
+}
+
+.score-exec-panel-pages .score-exec-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.score-exec-pages-grid {
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0.75rem;
+  align-items: stretch;
+}
+
+.score-exec-page-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 0.15rem;
+  display: block;
 }
 
 .score-exec-canvas {
   width: 100%;
-  height: 100%;
-  min-height: 220px;
+  height: auto;
   border: 1px solid rgba(255, 255, 255, 0.25);
   border-radius: 8px;
   background: #101b2c;
+  display: block;
 }
 
 .score-exec-message {
@@ -386,6 +457,75 @@ body.sidebar-collapsed .stage-wrap {
 
 body.sidebar-collapsed .app-banner {
   left: 0.75rem;
+}
+
+body.web-layout-vertical .side-panel-toggle {
+  display: none;
+}
+
+body.web-layout-vertical .app-banner {
+  left: 0.75rem;
+}
+
+body.web-layout-vertical .app-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  height: 100vh;
+  padding: 0.75rem;
+}
+
+body.web-layout-vertical .stage-wrap {
+  order: 1;
+  margin-left: 0;
+  padding: 0;
+  height: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+body.web-layout-vertical .side-shell {
+  order: 2;
+  position: relative;
+  top: auto;
+  left: auto;
+  bottom: auto;
+  width: 100%;
+  max-height: 42vh;
+  transform: none !important;
+  border-right: 0;
+  border-top: 1px solid var(--panel-border);
+  border-radius: 12px;
+}
+
+body.web-layout-vertical .vertical-toolbar-toggle {
+  display: inline-flex;
+}
+
+body.web-layout-vertical .side-shell.vertical-toolbar-collapsed {
+  max-height: none;
+  overflow: hidden;
+}
+
+body.web-layout-vertical .side-shell.vertical-toolbar-collapsed .side-group {
+  display: none;
+}
+
+body.web-layout-vertical .side-shell.vertical-toolbar-collapsed .side-header {
+  margin-bottom: 0 !important;
+}
+
+body.web-layout-vertical .score-exec-pages-grid {
+  grid-template-columns: 1fr;
+}
+
+body.web-layout-vertical.sidebar-collapsed .side-shell {
+  display: block;
+}
+
+body.web-layout-vertical.sidebar-collapsed .stage-wrap {
+  margin-left: 0;
+  height: auto;
 }
 
 .piano-commands input[type="range"] {
@@ -499,6 +639,20 @@ body.sidebar-collapsed .app-banner {
 
 .score-canvas-wrap {
   position: relative;
+}
+
+.score-editor-playback-block {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 0.45rem 0.55rem;
+  background: rgba(15, 25, 40, 0.45);
+}
+
+.score-editor-playback-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #b7c8e8;
+  margin-bottom: 0.35rem;
 }
 
 .score-canvas-edit-buttons {
@@ -637,7 +791,7 @@ body.sidebar-collapsed .app-banner {
     height: calc(100vh - 60px);
   }
 
-  .score-exec-pages {
+  .score-exec-pages-grid {
     grid-template-columns: 1fr;
   }
 

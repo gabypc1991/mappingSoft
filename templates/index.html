@@ -10,7 +10,7 @@
     integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
     crossorigin="anonymous"
   >
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=20261221-1955">
 </head>
 <body>
   <div id="appBanner" class="app-banner" hidden role="status" aria-live="polite">
@@ -30,7 +30,26 @@
   <div class="app-shell">
     <aside id="sideShell" class="side-shell p-3">
       <div class="side-header mb-3">
-        <div class="fw-semibold">MappingSoft - Panel web</div>
+        <div class="side-header-main">
+          <div class="fw-semibold">MappingSoft - Panel web</div>
+          <div class="side-header-actions">
+            <button
+              id="webLayoutModeToggle"
+              type="button"
+              class="btn btn-outline-light btn-sm"
+              onclick="toggleWebLayoutMode()"
+              aria-label="Cambiar disposición del panel web"
+              title="Cambiar disposición del panel web"
+            >🔄 Vertical</button>
+            <button
+              id="verticalToolbarToggle"
+              type="button"
+              class="btn btn-outline-light btn-sm vertical-toolbar-toggle"
+              onclick="toggleVerticalToolbar()"
+              aria-expanded="true"
+            >▾ Herramientas</button>
+          </div>
+        </div>
         <span id="status" class="badge text-bg-dark">Estado</span>
       </div>
       <div id="sideGroup-project" class="side-group">
@@ -164,8 +183,26 @@
             </div>
           </div>
           <div class="score-exec-pages">
-            <canvas id="scoreExecCanvasLeft" class="score-exec-canvas"></canvas>
-            <canvas id="scoreExecCanvasRight" class="score-exec-canvas"></canvas>
+            <div class="score-exec-panel score-exec-panel-pages">
+              <button
+                id="scoreExecPagesToggle"
+                class="score-exec-panel-toggle"
+                type="button"
+                aria-expanded="true"
+                aria-controls="scoreExecPagesBody"
+                onclick="toggleScoreExecPagesPanel()"
+              >▾ Hojas de partitura</button>
+              <div id="scoreExecPagesBody" class="score-exec-panel-body">
+                <div class="score-exec-pages-grid">
+                  <div id="scoreExecCanvasLeftScroll" class="score-exec-page-scroll">
+                    <canvas id="scoreExecCanvasLeft" class="score-exec-canvas"></canvas>
+                  </div>
+                  <div id="scoreExecCanvasRightScroll" class="score-exec-page-scroll">
+                    <canvas id="scoreExecCanvasRight" class="score-exec-canvas"></canvas>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
           <div id="scoreExecMessage" class="score-exec-message" role="status"></div>
         </div>
@@ -206,19 +243,22 @@
                   </label>
                 </div>
               </div>
-              <label class="d-inline-flex align-items-center gap-1">
-                <input id="scoreNoteDurationLineToggleTransport" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
-                <span>Duración notas</span>
-              </label>
+              
               <button class="btn btn-outline-light btn-sm" type="button" onclick="adjustPianoTransportEntryZone(-1)">- Zona</button>
               <button class="btn btn-outline-secondary btn-sm" type="button" onclick="resetPianoTransportEntryZone()">Reset (4/8)</button>
               <button class="btn btn-outline-light btn-sm" type="button" onclick="adjustPianoTransportEntryZone(1)">+ Zona</button>
               <span id="pianoTransportEntryZoneLabel" class="badge text-bg-secondary">Zona teclado: 4/8</span>              
+              <!--
               <label class="d-inline-flex align-items-center gap-1">
                 <input id="scoreAutoPulseToggle" type="checkbox" onchange="onScoreAutoPulseToggleChange(this.checked)">
                 <span>🔄 Auto</span>
               </label>
               <span id="scoreAutoPulseStatus" class="badge text-bg-secondary" hidden>Auto 🔄 en espera</span>
+              -->
+              <label class="d-inline-flex align-items-center gap-1">
+                <input id="scoreNoteDurationLineToggleTransport" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
+                <span>🎵🕰️</span>
+              </label>
             </div>
             <input id="pianoPosition" type="range" min="0" max="1" step="0.01" value="0" aria-label="Posición temporal MIDI">
             <div id="pianoTime"></div>
@@ -322,23 +362,39 @@
                 <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(1)">🎵🔼</button>
                 <button class="btn btn-outline-secondary btn-sm" onclick="pulseScoreSymbolSizeOffset()" title="Pulso de refresco símbolos">🔄</button>
                 <span id="scoreEditorSymbolSizeLabel" class="badge text-bg-secondary">🎵: 0.0%</span>
+                <label class="d-inline-flex align-items-center gap-1">
+                  <input id="scoreNoteDurationLineToggleEditor" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
+                  <span>🎵🕰️</span>
+                </label>
+              </div>
+            </div>            
+          </div>
+          <div id="scoreEditorPlaybackBlock" class="score-editor-playback-block mb-2">
+            <div class="score-editor-playback-title">Reproducción</div>
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+              <button id="scoreEditorModeToggle" class="btn btn-outline-light btn-sm" type="button" onclick="toggleScoreEditorMode()">Modo: Edición</button>
+              <div id="scoreEditorPlaybackControls" class="d-flex flex-wrap gap-2 align-items-center" hidden>
+                <button class="btn btn-success btn-sm" type="button" onclick="scoreEditorPlaybackCommand('play')" title="Play">▶️</button>
+                <button class="btn btn-secondary btn-sm" type="button" onclick="scoreEditorPlaybackCommand('pause')" title="Pausa">⏸️</button>
+                <button class="btn btn-secondary btn-sm" type="button" onclick="scoreEditorPlaybackCommand('stop')" title="Stop">⏹️</button>
+                <button class="btn btn-outline-light btn-sm" type="button" onclick="scoreEditorPlaybackCommand('step_back')" title="Step atrás">◀️|</button>
+                <button class="btn btn-outline-light btn-sm" type="button" onclick="scoreEditorPlaybackCommand('step_forward')" title="Step adelante">|▶️</button>
+                <span id="scoreEditorPlaybackTime" class="badge text-bg-secondary">00:00.00 / 00:00.00</span>
               </div>
             </div>
-            <label class="d-inline-flex align-items-center gap-1">
-              <input id="scoreNoteDurationLineToggleEditor" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
-              <span>Duración notas</span>
-            </label>
           </div>
           <div class="score-canvas-wrap">
             <canvas
               id="scoreCanvas"
               class="score-canvas"
               onclick="onScoreCanvasClick(event)"
+              onmousemove="onScoreCanvasMove(event)"
+              onmouseleave="onScoreCanvasLeave(event)"
               oncontextmenu="return onScoreCanvasContextMenu(event)"
             ></canvas>
             <div id="scoreCanvasEditButtons" class="score-canvas-edit-buttons"></div>
           </div>
-          <div class="small text-warning mt-2">Usa ✏️ en cada pentagrama para abrir su editor individual (figura/agregar/eliminar).</div>
+          <div id="scoreEditorHint" class="small text-warning mt-2">Usa ✏️ en cada pentagrama para abrir su editor individual (figura/agregar/eliminar).</div>
         </div>
         <div class="modal-footer border-secondary">
           <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
@@ -361,9 +417,17 @@
             <label class="form-label mb-0">Figura
               <select id="scoreStaffNoteType" class="form-select form-select-sm"></select>
             </label>
+            <label class="form-label mb-0">Alteración
+              <select id="scoreStaffAccidental" class="form-select form-select-sm">
+                <option value="natural">Natural</option>
+                <option value="flat">Bemol (♭)</option>
+                <option value="sharp">Sostenido (♯)</option>
+              </select>
+            </label>
             <button id="scoreStaffModeAdd" class="btn btn-warning btn-sm" onclick="setScoreStaffEditMode('add')">Agregar</button>
             <button id="scoreStaffModeDelete" class="btn btn-outline-danger btn-sm" onclick="setScoreStaffEditMode('delete')">Eliminar</button>
             <button id="scoreStaffModeFlip" class="btn btn-outline-info btn-sm" onclick="setScoreStaffEditMode('flip')">Flip pata</button>
+            <button id="scoreStaffMappingPreviewToggle" class="btn btn-outline-light btn-sm" onclick="toggleScoreStaffMappingPreview()">🎵👁 Ver nota en mapping</button>
             <button class="btn btn-outline-secondary btn-sm" onclick="closeScoreStaffEditor()">Cerrar</button>
           </div>
           <canvas
@@ -373,7 +437,7 @@
             onmousemove="onScoreStaffCanvasMove(event)"
             oncontextmenu="return onScoreStaffCanvasContextMenu(event)"
           ></canvas>
-          <div class="small text-warning mt-2">Agregar: click izquierdo. Eliminar: botón Eliminar o click derecho. Flip pata: botón Flip y click en nota.</div>
+          <div class="small text-warning mt-2">Agregar: click izquierdo. Eliminar: botón Eliminar o click derecho. Flip pata: botón Flip y click en nota. Alteración: en modo Agregar, click sobre una nota existente para aplicar Natural/Bemol/Sostenido.</div>
         </div>
       </div>
     </div>
@@ -525,6 +589,9 @@
                     </label>
                     <label>Izquierda hasta MIDI
                       <input id="pianoLeftMax" type="number" min="0" max="127" class="form-control form-control-sm">
+                    </label>
+                    <label>Compensación afinación (semitonos, +2 baja 2)
+                      <input id="pianoSemitoneOffset" type="number" min="-4" max="4" step="1" class="form-control form-control-sm">
                     </label>
                     <label>Ventana anticipación (s)
                       <input id="pianoAnticipationSeconds" type="number" min="0.25" max="30" step="0.25" class="form-control form-control-sm">
@@ -705,6 +772,6 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
-  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}?v=20261221-1955"></script>
 </body>
 </html>

@@ -55,6 +55,20 @@ let scoreStaffEditing = null;
 let scoreStaffGeometry = null;
 let scoreStaffGuidePoint = null;
 let scoreStaffEditMode = "add";
+let scoreMainGuidePoint = null;
+let scoreEditorPlaybackMode = "edit";
+let scoreEditorPlaybackState = null;
+let scoreEditorPlaybackStateSyncAtMs = 0;
+let scoreEditorPlaybackPolling = false;
+let scoreEditorPlaybackDirty = false;
+let scoreEditorPlaybackSeekPending = null;
+let scoreEditorPlaybackSeekTimer = null;
+let scoreEditorPlaybackSeekInFlight = false;
+let scoreStaffMappingPreviewEnabled = false;
+let scoreStaffMappingPreviewInFlight = false;
+let scoreStaffMappingPreviewPending = null;
+let scoreStaffMappingPreviewTimer = null;
+let scoreStaffMappingPreviewLastKey = "";
 let scoreExecScore = null;
 let scoreExecLoading = false;
 let scoreExecLoadError = "";
@@ -68,6 +82,12 @@ let scoreExecRenderScheduled = false;
 let scoreExecRenderForcePending = false;
 let scoreExecLastRenderAtMs = 0;
 let scoreExecLastPageLayout = null;
+let scoreExecAutoScrollState = {
+  left: { top: 0, atMs: 0 },
+  right: { top: 0, atMs: 0 }
+};
+let scoreExecLastRightPageIndex = null;
+let scoreExecPagesExpanded = true;
 let scoreSymbolsStarted = false;
 let scoreSymbolsReadyCount = 0;
 const scoreSymbolCache = {};
@@ -88,6 +108,8 @@ let pianoSettingsPreviewPromise = null;
 let pianoSettingsFormHydrating = false;
 let bannerTimer = null;
 let webEditorStreamEnabled = true;
+let webLayoutMode = "horizontal";
+let verticalToolbarExpanded = true;
 
 const LONG_PRESS_MS = 520;
 const LONG_PRESS_MOVE_THRESHOLD = 12;
@@ -96,6 +118,8 @@ const FACE_RESIZE_MIN_SIZE = 24;
 const SCORE_PREVIEW_HOLD_MS = 2000;
 const SCORE_EXEC_MIN_RENDER_INTERVAL_MS = 90;
 const WEB_EDITOR_STREAM_URL = "/stream/editor";
+const WEB_LAYOUT_MODE_STORAGE_KEY = "mappingsoft.web.layout.mode";
+const WEB_LAYOUT_VERTICAL_TOOLBAR_STORAGE_KEY = "mappingsoft.web.layout.vertical.toolbar";
 const PIANO_KEY_WIDTH_STEP_PERCENT = 0.5;
 const PIANO_KEY_WIDTH_MIN_PERCENT = -50;
 const PIANO_KEY_WIDTH_MAX_PERCENT = 50;
@@ -106,7 +130,7 @@ const SCORE_SYMBOL_SIZE_OFFSET_MAX_PERCENT = 50;
 const SCORE_CLICK_ZONE_FILL_ALPHA = 0.06;
 const SCORE_CLICK_ZONE_TIME_LINE_ALPHA = 0.16;
 const SCORE_CLICK_ZONE_PITCH_LINE_ALPHA = 0.11;
-const SCORE_DYNAMIC_MAX_SYSTEMS_PER_PAGE = 6;
+const SCORE_DYNAMIC_MAX_SYSTEMS_PER_PAGE = 5;
 const SCORE_DYNAMIC_MIN_SPACING = 2.15;
 const SCORE_MAIN_CANVAS_RIGHT_MARGIN = 78;
 const PIANO_BLACK_NOTES = new Set([1, 3, 6, 8, 10]);
@@ -131,6 +155,8 @@ const SCORE_SYMBOL_FILES = {
   note_sixteenth: "note_sixteenth.png",
   note_thirty_second: "note_thirty_second.png",
   note_sixty_fourth: "note_sixty_fourth.png",
+  accidental_flat: "accidental_flat.png",
+  accidental_sharp: "accidental_sharp.png",
   rest_whole: "rest_whole.png",
   rest_half: "rest_half.png",
   rest_quarter: "rest_quarter.png",
@@ -209,6 +235,125 @@ function updateSidebarToggleButton() {
   const collapsed = document.body.classList.contains("sidebar-collapsed");
   button.textContent = collapsed ? "☰ Panel" : "✕ Panel";
   button.setAttribute("aria-expanded", collapsed ? "false" : "true");
+}
+
+function normalizeWebLayoutMode(value) {
+  return String(value || "").trim().toLowerCase() === "vertical"
+    ? "vertical"
+    : "horizontal";
+}
+
+function isWebLayoutVertical() {
+  return webLayoutMode === "vertical";
+}
+
+function readUiStorage(key) {
+  if (
+    typeof window === "undefined"
+    || !window.localStorage
+    || typeof window.localStorage.getItem !== "function"
+  ) {
+    return null;
+  }
+  try {
+    return window.localStorage.getItem(key);
+  } catch (error) {
+    console.error("No se pudo leer almacenamiento de interfaz:", error);
+    return null;
+  }
+}
+
+function writeUiStorage(key, value) {
+  if (
+    typeof window === "undefined"
+    || !window.localStorage
+    || typeof window.localStorage.setItem !== "function"
+  ) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (error) {
+    console.error("No se pudo guardar almacenamiento de interfaz:", error);
+  }
+}
+
+function refreshWebLayoutModeToggleButton() {
+  const button = document.getElementById("webLayoutModeToggle");
+  if (!button) {
+    return;
+  }
+  const vertical = isWebLayoutVertical();
+  button.textContent = vertical ? "🔄 Horizontal" : "🔄 Vertical";
+  button.setAttribute(
+    "aria-label",
+    vertical ? "Cambiar a modo horizontal" : "Cambiar a modo vertical"
+  );
+  button.setAttribute(
+    "title",
+    vertical ? "Cambiar a modo horizontal" : "Cambiar a modo vertical"
+  );
+}
+
+function setVerticalToolbarExpanded(expanded, options = {}) {
+  const persist = !(options && options.persist === false);
+  verticalToolbarExpanded = Boolean(expanded);
+  const sideShell = document.getElementById("sideShell");
+  if (sideShell && sideShell.classList) {
+    sideShell.classList.toggle("vertical-toolbar-collapsed", !verticalToolbarExpanded);
+  }
+  const toggleButton = document.getElementById("verticalToolbarToggle");
+  if (toggleButton) {
+    toggleButton.textContent = verticalToolbarExpanded ? "▾ Herramientas" : "▸ Herramientas";
+    toggleButton.setAttribute("aria-expanded", verticalToolbarExpanded ? "true" : "false");
+  }
+  if (persist) {
+    writeUiStorage(
+      WEB_LAYOUT_VERTICAL_TOOLBAR_STORAGE_KEY,
+      verticalToolbarExpanded ? "expanded" : "collapsed"
+    );
+  }
+}
+
+function toggleVerticalToolbar() {
+  setVerticalToolbarExpanded(!verticalToolbarExpanded);
+}
+
+function setWebLayoutMode(mode, options = {}) {
+  const persist = !(options && options.persist === false);
+  webLayoutMode = normalizeWebLayoutMode(mode);
+  const vertical = isWebLayoutVertical();
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle("web-layout-vertical", vertical);
+  }
+  refreshWebLayoutModeToggleButton();
+  if (vertical) {
+    if (document.body && document.body.classList && document.body.classList.contains("sidebar-collapsed")) {
+      setSidebarCollapsed(false);
+    }
+    setVerticalToolbarExpanded(verticalToolbarExpanded, { persist: false });
+  } else {
+    const sideShell = document.getElementById("sideShell");
+    if (sideShell && sideShell.classList) {
+      sideShell.classList.remove("vertical-toolbar-collapsed");
+    }
+  }
+  if (persist) {
+    writeUiStorage(WEB_LAYOUT_MODE_STORAGE_KEY, webLayoutMode);
+  }
+  updateSidebarToggleButton();
+  draw();
+  updateScoreExecutionViewer({ force: true });
+}
+
+function toggleWebLayoutMode() {
+  setWebLayoutMode(isWebLayoutVertical() ? "horizontal" : "vertical");
+}
+
+function initializeWebLayoutMode() {
+  verticalToolbarExpanded = readUiStorage(WEB_LAYOUT_VERTICAL_TOOLBAR_STORAGE_KEY) !== "collapsed";
+  const storedMode = normalizeWebLayoutMode(readUiStorage(WEB_LAYOUT_MODE_STORAGE_KEY));
+  setWebLayoutMode(storedMode, { persist: false });
 }
 
 function clearUploadProgressHideTimer(kind) {
@@ -465,10 +610,18 @@ async function loadState() {
 }
 
 function currentScene() {
-  return state.scenes[state.current_scene_index] || null;
+  if (!state || !Array.isArray(state.scenes) || state.scenes.length === 0) {
+    return null;
+  }
+  const sceneIndex = Number(state.current_scene_index);
+  const safeIndex = Number.isFinite(sceneIndex) ? sceneIndex : 0;
+  return state.scenes[safeIndex] || null;
 }
 
 function syncControls() {
+  if (!state || !Array.isArray(state.scenes) || !Array.isArray(state.screens)) {
+    return;
+  }
   const scenes = document.getElementById("sceneSelect");
   scenes.innerHTML = "";
   state.scenes.forEach((scene, index) => {
@@ -663,8 +816,8 @@ function createProjectiveGuide(points) {
 
 function draw() {
   fit();
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (state && state.execution_mode) {
+  const overlaysHidden = updateSceneOverlayCanvasVisibility();
+  if (overlaysHidden) {
     return;
   }
 
@@ -1296,7 +1449,8 @@ async function selectScene() {
 }
 
 async function newScene() {
-  const name = prompt("Nombre de escena", "Escena " + (state.scenes.length + 1));
+  const sceneCount = state && Array.isArray(state.scenes) ? state.scenes.length : 0;
+  const name = prompt("Nombre de escena", "Escena " + (sceneCount + 1));
   if (!name) {
     return;
   }
@@ -1541,9 +1695,6 @@ async function takeControl() {
 }
 
 function hideScoreExecutionViewerImmediately() {
-  if (state && typeof state === "object") {
-    state.execution_mode = false;
-  }
   const viewer = document.getElementById("scoreExecutionViewer");
   const stream = document.getElementById("stream");
   const overlay = document.getElementById("overlay");
@@ -1551,7 +1702,13 @@ function hideScoreExecutionViewerImmediately() {
   if (viewer) viewer.hidden = true;
   if (stream) stream.hidden = false;
   if (overlay) overlay.hidden = false;
+  updateSceneOverlayCanvasVisibility();
   scoreExecManualUntil = 0;
+  scoreExecLastRightPageIndex = null;
+  scoreExecAutoScrollState = {
+    left: { top: 0, atMs: 0 },
+    right: { top: 0, atMs: 0 }
+  };
 }
 
 async function releaseControl() {
@@ -2270,6 +2427,7 @@ function buildPianoSettingsPayloadFromForm() {
       keyboard_min_pitch: Number(document.getElementById("pianoKeyboardMin").value),
       keyboard_max_pitch: Number(document.getElementById("pianoKeyboardMax").value),
       left_max_pitch: Number(document.getElementById("pianoLeftMax").value),
+      keyboard_semitone_offset: Number(document.getElementById("pianoSemitoneOffset").value),
       anticipation_seconds: Number(document.getElementById("pianoAnticipationSeconds").value),
       anticipation_scale: Number(document.getElementById("pianoAnticipationScale").value),
       keyboard_entry_zone_eighths: Number(document.getElementById("pianoEntryZone").value),
@@ -2443,6 +2601,7 @@ function fillPianoSettingsForm(data) {
   document.getElementById("pianoKeyboardMin").value = Number(settings.keyboard_min_pitch ?? 21);
   document.getElementById("pianoKeyboardMax").value = Number(settings.keyboard_max_pitch ?? 108);
   document.getElementById("pianoLeftMax").value = Number(settings.left_max_pitch ?? 59);
+  document.getElementById("pianoSemitoneOffset").value = Number(settings.keyboard_semitone_offset ?? 0);
   document.getElementById("pianoAnticipationSeconds").value = Number(settings.anticipation_seconds ?? 5);
   document.getElementById("pianoAnticipationScale").value = Number(settings.anticipation_scale ?? 1);
   document.getElementById("pianoEntryZone").value = String(Number(settings.keyboard_entry_zone_eighths ?? 4));
@@ -2513,6 +2672,7 @@ async function openPianoSettings(tabName = "general") {
         "pianoKeyboardMin",
         "pianoKeyboardMax",
         "pianoLeftMax",
+        "pianoSemitoneOffset",
         "pianoAnticipationSeconds",
         "pianoAnticipationScale",
         "pianoEntryZone",
@@ -2660,6 +2820,7 @@ async function searchDevices() {
 
 window.addEventListener("resize", draw);
 initializeSidePanels();
+initializeWebLayoutMode();
 setInterval(() => {
   loadState().catch((error) => showBanner("Error actualizando estado: " + error.message, "error"));
 }, 1500);
@@ -3027,7 +3188,11 @@ function syncPianoControls(data) {
     if (scoreStaffEditing) {
       drawScoreStaffEditorCanvas();
     }
+    if (isScoreEditorPlaybackMode()) {
+      scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
+    }
   }
+  refreshScoreEditorPlaybackUi();
   updateScoreExecutionViewer();
 }
 
@@ -3129,6 +3294,342 @@ async function pianoCommand(action, value) {
     document.getElementById("pianoError").textContent = error.message;
     showBanner(error.message, "error");
     return null;
+  }
+}
+
+function isScoreEditorModalVisible() {
+  const scoreEditorElement = document.getElementById("scoreEditorModal");
+  return Boolean(
+    scoreEditorElement
+    && scoreEditorElement.classList
+    && scoreEditorElement.classList.contains("show")
+  );
+}
+
+function isScoreStaffEditorVisible() {
+  const scoreStaffEditorElement = document.getElementById("scoreStaffEditorModal");
+  return Boolean(
+    scoreStaffEditorElement
+    && scoreStaffEditorElement.classList
+    && scoreStaffEditorElement.classList.contains("show")
+  );
+}
+
+function shouldHideSceneOverlays() {
+  return Boolean(
+    isScoreStaffEditorVisible()
+    || (isScoreEditorModalVisible() && isScoreEditorPlaybackMode())
+  );
+}
+
+function updateSceneOverlayCanvasVisibility() {
+  const runtimeState = (typeof state === "undefined") ? null : state;
+  const hideSceneOverlays = Boolean(
+    (runtimeState && runtimeState.execution_mode)
+    || shouldHideSceneOverlays()
+  );
+  if (
+    typeof canvas === "undefined"
+    || typeof ctx === "undefined"
+    || !canvas
+    || !ctx
+  ) {
+    return hideSceneOverlays;
+  }
+  if (hideSceneOverlays) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (canvas && canvas.style) {
+      canvas.style.display = "none";
+      canvas.style.pointerEvents = "none";
+    }
+    if (canvas) {
+      canvas.hidden = true;
+    }
+  } else {
+    if (canvas && canvas.style) {
+      canvas.style.display = "block";
+      canvas.style.pointerEvents = "";
+    }
+    if (canvas) {
+      canvas.hidden = false;
+    }
+  }
+  return hideSceneOverlays;
+}
+
+function isScoreEditorPlaybackMode() {
+  return scoreEditorPlaybackMode === "playback";
+}
+
+function scoreEditorEffectivePositionSeconds() {
+  if (!scoreEditorPlaybackState) {
+    return 0;
+  }
+  let position = Math.max(0, Number(scoreEditorPlaybackState.position) || 0);
+  if (scoreEditorPlaybackState.playing) {
+    const elapsed = Math.max(0, (Date.now() - scoreEditorPlaybackStateSyncAtMs) / 1000);
+    const speed = Math.max(0.25, Number(scoreEditorPlaybackState.speed) || 1);
+    position += elapsed * speed;
+  }
+  const duration = Math.max(0, Number(scoreEditorPlaybackState.duration) || 0);
+  if (duration > 0) {
+    return Math.max(0, Math.min(duration, position));
+  }
+  return position;
+}
+
+function refreshScoreEditorPlaybackUi() {
+  const controls = document.getElementById("scoreEditorPlaybackControls");
+  const modeButton = document.getElementById("scoreEditorModeToggle");
+  const timeBadge = document.getElementById("scoreEditorPlaybackTime");
+  const hint = document.getElementById("scoreEditorHint");
+  if (controls) {
+    controls.hidden = !isScoreEditorPlaybackMode();
+  }
+  if (modeButton) {
+    modeButton.textContent = isScoreEditorPlaybackMode()
+      ? "Modo: Reproducción"
+      : "Modo: Edición";
+    if (modeButton.classList) {
+      modeButton.classList.toggle("btn-light", !isScoreEditorPlaybackMode());
+      modeButton.classList.toggle("btn-success", isScoreEditorPlaybackMode());
+    }
+  }
+  if (hint) {
+    hint.hidden = isScoreEditorPlaybackMode();
+  }
+  if (timeBadge) {
+    const position = scoreEditorEffectivePositionSeconds();
+    const duration = scoreEditorPlaybackState
+      ? Math.max(0, Number(scoreEditorPlaybackState.duration) || 0)
+      : 0;
+    timeBadge.textContent = `${pianoTime(position)} / ${pianoTime(duration)}`;
+  }
+  if (
+    typeof updateSceneOverlayCanvasVisibility === "function"
+    && typeof canvas !== "undefined"
+    && typeof ctx !== "undefined"
+    && canvas
+    && ctx
+  ) {
+    updateSceneOverlayCanvasVisibility();
+  }
+}
+
+function markScoreEditorPlaybackDirty() {
+  scoreEditorPlaybackDirty = true;
+}
+
+async function scoreEditorPlaybackApi(payload) {
+  const response = await fetch("/api/score-editor/playback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload || {})
+  });
+  const data = await readJsonBody(response);
+  if (!response.ok) {
+    throw new Error(data.error || "No se pudo actualizar reproducción de partitura.");
+  }
+  scoreEditorPlaybackState = data;
+  scoreEditorPlaybackStateSyncAtMs = Date.now();
+  refreshScoreEditorPlaybackUi();
+  return data;
+}
+
+function scoreEditorCommandPayload(action, value, options = {}) {
+  const payload = {
+    action,
+    mode: scoreEditorPlaybackMode
+  };
+  if (value !== undefined) {
+    payload.value = value;
+  }
+  const forceScore = Boolean(options.forceScore);
+  if (scoreEditing && (forceScore || scoreEditorPlaybackDirty)) {
+    payload.score = scoreEditing;
+  }
+  return payload;
+}
+
+async function refreshScoreEditorPlaybackState() {
+  if (!isScoreEditorModalVisible() || !isScoreEditorPlaybackMode()) {
+    return false;
+  }
+  if (scoreEditorPlaybackPolling) {
+    return false;
+  }
+  scoreEditorPlaybackPolling = true;
+  try {
+    const response = await fetch("/api/score-editor/playback?_=" + Date.now());
+    const data = await readJsonBody(response);
+    if (!response.ok) {
+      throw new Error(data.error || "No se pudo consultar reproducción de partitura.");
+    }
+    scoreEditorPlaybackState = data;
+    scoreEditorPlaybackStateSyncAtMs = Date.now();
+    refreshScoreEditorPlaybackUi();
+    return true;
+  } catch (error) {
+    const pianoError = document.getElementById("pianoError");
+    if (pianoError) {
+      pianoError.textContent = error.message;
+    }
+    return false;
+  } finally {
+    scoreEditorPlaybackPolling = false;
+  }
+}
+
+async function setScoreEditorMode(mode, options = {}) {
+  const nextMode = mode === "playback" ? "playback" : "edit";
+  if (!scoreEditing) {
+    return null;
+  }
+  const payload = scoreEditorCommandPayload(
+    "sync",
+    undefined,
+    { forceScore: nextMode === "playback" || Boolean(options.forceScore) }
+  );
+  payload.mode = nextMode;
+  const data = await scoreEditorPlaybackApi(payload);
+  scoreEditorPlaybackMode = data.mode === "playback" ? "playback" : "edit";
+  scoreEditorPlaybackDirty = false;
+  if (scoreEditorPlaybackMode === "playback") {
+    await scoreEditorPlaybackCommand("set_visual", false);
+    closeScoreStaffEditor();
+    clearScoreStaffMappingPreview();
+    if (scoreMainGuidePoint && Number.isFinite(scoreMainGuidePoint.positionSeconds)) {
+      await scoreEditorPlaybackCommand("seek", scoreMainGuidePoint.positionSeconds);
+    }
+  } else {
+    await scoreEditorPlaybackCommand("set_visual", false);
+  }
+  refreshScoreEditorPlaybackUi();
+  drawScoreCanvas();
+  draw();
+  return data;
+}
+
+async function toggleScoreEditorMode() {
+  try {
+    const target = isScoreEditorPlaybackMode() ? "edit" : "playback";
+    await setScoreEditorMode(target, { forceScore: true });
+  } catch (error) {
+    showBanner(error.message, "error");
+  }
+}
+
+async function scoreEditorPlaybackCommand(action, value, options = {}) {
+  if (!scoreEditing) {
+    return null;
+  }
+  const normalizedAction = String(action || "").trim();
+  if (!normalizedAction) {
+    return null;
+  }
+  try {
+    const payload = scoreEditorCommandPayload(
+      normalizedAction,
+      value,
+      { forceScore: Boolean(options.forceScore) }
+    );
+    const data = await scoreEditorPlaybackApi(payload);
+    scoreEditorPlaybackMode = data.mode === "playback" ? "playback" : "edit";
+    if (payload.score) {
+      scoreEditorPlaybackDirty = false;
+    }
+    refreshScoreEditorPlaybackUi();
+    drawScoreCanvas();
+    return data;
+  } catch (error) {
+    showBanner(error.message, "error");
+    return null;
+  }
+}
+
+function queueScoreEditorSeek(seconds) {
+  const target = Number(seconds);
+  if (!Number.isFinite(target)) {
+    return;
+  }
+  scoreEditorPlaybackSeekPending = target;
+  if (scoreEditorPlaybackSeekTimer === null) {
+    scoreEditorPlaybackSeekTimer = setTimeout(sendScoreEditorSeek, 70);
+  }
+}
+
+async function sendScoreEditorSeek() {
+  scoreEditorPlaybackSeekTimer = null;
+  if (scoreEditorPlaybackSeekInFlight || scoreEditorPlaybackSeekPending === null) {
+    return;
+  }
+  const position = scoreEditorPlaybackSeekPending;
+  scoreEditorPlaybackSeekPending = null;
+  scoreEditorPlaybackSeekInFlight = true;
+  try {
+    await scoreEditorPlaybackCommand("seek", position);
+  } finally {
+    scoreEditorPlaybackSeekInFlight = false;
+    if (scoreEditorPlaybackSeekPending !== null) {
+      sendScoreEditorSeek();
+    }
+  }
+}
+
+function scoreStaffMappingPreviewKey(pitches) {
+  const values = Array.isArray(pitches) ? pitches : [];
+  return values.map((pitch) => String(pitch)).join(",");
+}
+
+function queueScoreStaffMappingPreview(pitches) {
+  const normalized = Array.isArray(pitches)
+    ? pitches
+      .filter((pitch) => Number.isInteger(pitch) && pitch >= 0 && pitch <= 127)
+      .sort((a, b) => a - b)
+    : [];
+  const nextKey = scoreStaffMappingPreviewKey(normalized);
+  if (nextKey === scoreStaffMappingPreviewLastKey) {
+    return;
+  }
+  scoreStaffMappingPreviewPending = normalized;
+  if (scoreStaffMappingPreviewTimer === null) {
+    scoreStaffMappingPreviewTimer = setTimeout(sendScoreStaffMappingPreview, 70);
+  }
+}
+
+async function sendScoreStaffMappingPreview() {
+  scoreStaffMappingPreviewTimer = null;
+  if (scoreStaffMappingPreviewInFlight || scoreStaffMappingPreviewPending === null) {
+    return;
+  }
+  const pitches = scoreStaffMappingPreviewPending;
+  scoreStaffMappingPreviewPending = null;
+  scoreStaffMappingPreviewInFlight = true;
+  try {
+    await apiWithProjectGuard("/api/piano/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        preview: true,
+        settings: {},
+        highlight_pitches: pitches
+      })
+    });
+    scoreStaffMappingPreviewLastKey = scoreStaffMappingPreviewKey(pitches);
+  } catch {
+    // Error manejado por apiWithProjectGuard.
+  } finally {
+    scoreStaffMappingPreviewInFlight = false;
+    if (scoreStaffMappingPreviewPending !== null) {
+      sendScoreStaffMappingPreview();
+    }
+  }
+}
+
+function clearScoreStaffMappingPreview() {
+  scoreStaffMappingPreviewPending = [];
+  if (scoreStaffMappingPreviewTimer === null) {
+    scoreStaffMappingPreviewTimer = setTimeout(sendScoreStaffMappingPreview, 0);
   }
 }
 
@@ -3427,10 +3928,12 @@ refreshScoreAutoPulseStatus();
 syncScoreNoteDurationLineToggleInputs();
 setInterval(async () => {
   await refreshPianoTransportState(1200);
+  await refreshScoreEditorPlaybackState();
 }, 200);
 
 setInterval(() => {
   refreshPianoTransportView();
+  refreshScoreEditorPlaybackUi();
 }, 120);
 
 setInterval(() => {
@@ -3577,7 +4080,15 @@ async function editScoreById(scoreId) {
     return;
   }
   scoreEditing = data;
+  scoreEditorPlaybackMode = "edit";
+  scoreEditorPlaybackState = null;
+  scoreEditorPlaybackStateSyncAtMs = 0;
+  scoreEditorPlaybackDirty = true;
+  scoreMainGuidePoint = null;
+  scoreStaffMappingPreviewEnabled = false;
+  scoreStaffMappingPreviewLastKey = "";
   fillScoreEditor();
+  refreshScoreEditorPlaybackUi();
   ensureScoreStaffModal();
   if (!scoreEditorModal) {
     const scoreEditorElement = document.getElementById("scoreEditorModal");
@@ -3587,13 +4098,29 @@ async function editScoreById(scoreId) {
         window.requestAnimationFrame(() => {
           drawScoreCanvas();
         });
+        scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
       }
     });
     scoreEditorElement.addEventListener("hidden.bs.modal", () => {
       scoreGeometry = [];
       scoreEditButtons = [];
+      scoreMainGuidePoint = null;
       renderScoreEditButtons([]);
       closeScoreStaffEditor();
+      clearScoreStaffMappingPreview();
+      scoreEditorPlaybackCommand("close").catch(() => null);
+      if (scoreEditorPlaybackSeekTimer !== null) {
+        clearTimeout(scoreEditorPlaybackSeekTimer);
+      }
+      scoreEditorPlaybackSeekTimer = null;
+      scoreEditorPlaybackSeekPending = null;
+      scoreEditorPlaybackSeekInFlight = false;
+      scoreEditorPlaybackMode = "edit";
+      scoreEditorPlaybackState = null;
+      scoreEditorPlaybackStateSyncAtMs = 0;
+      scoreEditorPlaybackDirty = false;
+      refreshScoreEditorPlaybackUi();
+      draw();
     });
   }
   scoreEditorModal.show();
@@ -3665,7 +4192,9 @@ function fillScoreEditor() {
     pageInput.value = String(current);
   }
   syncScoreStaffNoteTypeOptions();
+  syncScoreStaffAccidentalOptions();
   drawScoreCanvas();
+  refreshScoreEditorPlaybackUi();
 }
 
 function applyScoreHeader() {
@@ -3678,9 +4207,13 @@ function applyScoreHeader() {
   ];
   scoreEditing.upper_clef = normalizeClef(document.getElementById("scoreUpperClef").value, "sol");
   scoreEditing.lower_clef = normalizeClef(document.getElementById("scoreLowerClef").value, "fa");
+  markScoreEditorPlaybackDirty();
   drawScoreCanvas();
   if (scoreStaffEditing) {
     drawScoreStaffEditorCanvas();
+  }
+  if (isScoreEditorPlaybackMode() || scoreStaffEditing) {
+    scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
   }
 }
 
@@ -3694,7 +4227,11 @@ function addScoreEditorPage() {
   if (pageInput) {
     pageInput.value = String(nextCount);
   }
+  markScoreEditorPlaybackDirty();
   drawScoreCanvas();
+  if (isScoreEditorPlaybackMode() || scoreStaffEditing) {
+    scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
+  }
   showBanner("Se agregó una nueva hoja.", "success");
 }
 
@@ -3718,6 +4255,17 @@ function scoreSymbolKeyForNoteType(noteType, isRest) {
     return "rest_" + normalized.replace(/_rest$/, "");
   }
   return "note_" + normalized;
+}
+
+function scoreSymbolKeyForAccidental(accidental) {
+  const normalized = String(accidental || "").trim().toLowerCase();
+  if (normalized === "flat") {
+    return "accidental_flat";
+  }
+  if (normalized === "sharp") {
+    return "accidental_sharp";
+  }
+  return "";
 }
 
 function ensureScoreSymbolsLoaded() {
@@ -4184,6 +4732,90 @@ function scoreNaturalPitch(basePitch, steps) {
   return naturals[Math.max(0, Math.min(naturals.length - 1, base + steps))];
 }
 
+function scorePitchClass(pitch) {
+  const numeric = Number(pitch);
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+  return ((Math.trunc(numeric) % 12) + 12) % 12;
+}
+
+function scoreIsBlackPitch(pitch) {
+  const pitchClass = scorePitchClass(pitch);
+  return pitchClass !== null && [1, 3, 6, 8, 10].includes(pitchClass);
+}
+
+function scoreDefaultAccidentalForPitch(pitch) {
+  return scoreIsBlackPitch(pitch) ? "flat" : "natural";
+}
+
+function normalizeScoreAccidental(value, fallback = "natural") {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (normalized === "flat" || normalized === "sharp" || normalized === "natural") {
+    return normalized;
+  }
+  return fallback === "flat" || fallback === "sharp" ? fallback : "natural";
+}
+
+function scoreAccidentalFromEvent(event) {
+  const pitch = Number(event && event.pitch);
+  const fallback = scoreDefaultAccidentalForPitch(pitch);
+  return normalizeScoreAccidental(event && event.accidental, fallback);
+}
+
+function scoreNaturalPitchForAccidentalPitch(pitch, accidental) {
+  const numeric = Number(pitch);
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+  const rounded = Math.trunc(numeric);
+  const normalized = normalizeScoreAccidental(accidental, scoreDefaultAccidentalForPitch(rounded));
+  if (normalized === "flat") {
+    return rounded + 1;
+  }
+  if (normalized === "sharp") {
+    return rounded - 1;
+  }
+  return rounded;
+}
+
+function scorePitchFromNaturalAndAccidental(naturalPitch, accidental) {
+  const natural = Math.trunc(Number(naturalPitch));
+  if (!Number.isFinite(natural) || natural < 0 || natural > 127) {
+    return null;
+  }
+  const normalized = normalizeScoreAccidental(accidental, "natural");
+  if (normalized === "natural") {
+    return natural;
+  }
+  const pitchClass = scorePitchClass(natural);
+  if (normalized === "flat") {
+    if (natural <= 0 || pitchClass === 0 || pitchClass === 5) {
+      return null;
+    }
+    const flattened = natural - 1;
+    return scoreIsBlackPitch(flattened) ? flattened : null;
+  }
+  if (natural >= 127 || pitchClass === 4 || pitchClass === 11) {
+    return null;
+  }
+  const sharpened = natural + 1;
+  return scoreIsBlackPitch(sharpened) ? sharpened : null;
+}
+
+function scoreDisplayPitchForEvent(event, fallbackPitch = 60) {
+  const rawPitch = Number(event && event.pitch);
+  if (!Number.isFinite(rawPitch)) {
+    return Math.trunc(Number(fallbackPitch) || 60);
+  }
+  const accidental = scoreAccidentalFromEvent(event);
+  const displayPitch = scoreNaturalPitchForAccidentalPitch(rawPitch, accidental);
+  if (!Number.isFinite(displayPitch)) {
+    return Math.trunc(rawPitch);
+  }
+  return Math.trunc(Math.max(0, Math.min(127, displayPitch)));
+}
+
 function scoreStepsFromPitch(basePitch, pitch) {
   const naturals = [];
   for (let value = 0; value < 128; value += 1) {
@@ -4245,17 +4877,20 @@ function scoreSystemNoteRanges(drawEvents, totalSystems, beatsInSystem, beatsPer
       return;
     }
     const staff = scoreEventStaff(event);
-    const pitch = Number(event.pitch);
-    if (!Number.isFinite(pitch)) {
+    const displayPitch = scoreDisplayPitchForEvent(
+      event,
+      staff === "bass" ? anchors.lower : anchors.upper
+    );
+    if (!Number.isFinite(displayPitch)) {
       return;
     }
     if (staff === "bass") {
-      const step = scoreStepsFromPitch(anchors.lower, pitch);
+      const step = scoreStepsFromPitch(anchors.lower, displayPitch);
       ranges[systemIndex].bassMinStep = Math.min(ranges[systemIndex].bassMinStep, step);
       ranges[systemIndex].bassMaxStep = Math.max(ranges[systemIndex].bassMaxStep, step);
       return;
     }
-    const step = scoreStepsFromPitch(anchors.upper, pitch);
+    const step = scoreStepsFromPitch(anchors.upper, displayPitch);
     ranges[systemIndex].trebleMinStep = Math.min(ranges[systemIndex].trebleMinStep, step);
     ranges[systemIndex].trebleMaxStep = Math.max(ranges[systemIndex].trebleMaxStep, step);
   });
@@ -4582,6 +5217,10 @@ function drawScorePage(context, score, page, options = {}) {
       if (!Number.isFinite(pitch)) {
         return;
       }
+      const displayPitch = scoreDisplayPitchForEvent(
+        event,
+        staff === "bass" ? 50 : 64
+      );
       const firstSystem = Math.max(0, Math.floor(startBeat / Math.max(0.001, beatsInSystem)));
       const lastSystem = Math.max(firstSystem, Math.floor((endBeat - 0.0001) / Math.max(0.001, beatsInSystem)));
       for (let systemIndex = firstSystem; systemIndex <= lastSystem; systemIndex += 1) {
@@ -4605,10 +5244,10 @@ function drawScorePage(context, score, page, options = {}) {
         }
         let y;
         if (staff === "bass") {
-          const step = scoreStepsFromPitch(geometry.lowerAnchorPitch, pitch);
+          const step = scoreStepsFromPitch(geometry.lowerAnchorPitch, displayPitch);
           y = geometry.bassBottom - step * (geometry.spacing / 2);
         } else {
-          const step = scoreStepsFromPitch(geometry.upperAnchorPitch, pitch);
+          const step = scoreStepsFromPitch(geometry.upperAnchorPitch, displayPitch);
           y = geometry.trebleBottom - step * (geometry.spacing / 2);
         }
         context.strokeStyle = lineColor;
@@ -4647,11 +5286,16 @@ function drawScorePage(context, score, page, options = {}) {
     }
     let y = geometry.trebleBottom;
     let stepFromBottom = 0;
+    const accidental = scoreAccidentalFromEvent(event);
+    const displayPitch = scoreDisplayPitchForEvent(
+      event,
+      event.staff === "bass" ? geometry.lowerAnchorPitch : geometry.upperAnchorPitch
+    );
     if (event.staff === "bass") {
-      stepFromBottom = scoreStepsFromPitch(geometry.lowerAnchorPitch, Number(event.pitch || 50));
+      stepFromBottom = scoreStepsFromPitch(geometry.lowerAnchorPitch, displayPitch);
       y = geometry.bassBottom - stepFromBottom * (geometry.spacing / 2);
     } else {
-      stepFromBottom = scoreStepsFromPitch(geometry.upperAnchorPitch, Number(event.pitch || 64));
+      stepFromBottom = scoreStepsFromPitch(geometry.upperAnchorPitch, displayPitch);
       y = geometry.trebleBottom - stepFromBottom * (geometry.spacing / 2);
     }
     drawLedgerLines(
@@ -4698,6 +5342,32 @@ function drawScorePage(context, score, page, options = {}) {
         anchorYRatio: SCORE_NOTE_HEAD_ANCHOR_RATIO.y
       }
     );
+    if (accidental !== "natural") {
+      const accidentalSymbolKey = scoreSymbolKeyForAccidental(accidental);
+      if (accidentalSymbolKey) {
+        drawScoreSymbol(
+          context,
+          accidentalSymbolKey,
+          x - Math.max(8, geometry.spacing * 1.1 * symbolScale),
+          y,
+          Math.max(16, geometry.spacing * 2.8 * symbolScale),
+          () => {
+            context.save();
+            context.fillStyle = highlightColor || "#111111";
+            context.font = `bold ${Math.max(14, geometry.spacing * 2.2 * symbolScale)}px Segoe UI`;
+            context.textAlign = "center";
+            context.textBaseline = "middle";
+            context.fillText(accidental === "flat" ? "♭" : "♯", x - Math.max(8, geometry.spacing), y);
+            context.restore();
+          },
+          {
+            tintColor: highlightColor,
+            anchorXRatio: 0.5,
+            anchorYRatio: 0.54
+          }
+        );
+      }
+    }
   });
 
   context.save();
@@ -4744,7 +5414,7 @@ function drawScoreCanvas() {
     width,
     height,
     includeHeader: true,
-    currentBeat: scoreCurrentBeat(scoreEditing),
+    currentBeat: scoreEditorCurrentBeatForCanvas(),
     highlightColors: getScoreHighlightColors(),
     symbolScale: scoreSymbolSizeScaleFactor(),
     selectedNoteType,
@@ -4761,7 +5431,20 @@ function drawScoreCanvas() {
     pageInput.max = totalPages;
     pageInput.value = String(Math.max(1, Math.min(totalPages, Number(pageRender.page || 0) + 1)));
   }
-  renderScoreEditButtons(scoreEditButtons);
+  renderScoreEditButtons(isScoreEditorPlaybackMode() ? [] : scoreEditButtons);
+  ensureScoreMainGuidePoint();
+  drawScoreMainGuide(context);
+}
+
+function scoreEditorCurrentBeatForCanvas() {
+  if (!scoreEditing) {
+    return null;
+  }
+  if (isScoreEditorPlaybackMode() && scoreEditorPlaybackState) {
+    const tempo = Math.max(20, Number(scoreEditing.tempo) || 120);
+    return scoreEditorEffectivePositionSeconds() * (tempo / 60);
+  }
+  return scoreCurrentBeat(scoreEditing);
 }
 
 function scoreGeometryFromPoint(x, y) {
@@ -4769,6 +5452,163 @@ function scoreGeometryFromPoint(x, y) {
     if (y >= geometry.top && y <= geometry.bottom) return geometry;
   }
   return null;
+}
+
+function scoreMainCanvasPoint(clientX, clientY) {
+  const canvasScore = document.getElementById("scoreCanvas");
+  if (!canvasScore) return null;
+  const rect = canvasScore.getBoundingClientRect();
+  const logicalWidth = Math.max(1, Number(canvasScore.dataset.logicalWidth || canvasScore.clientWidth || 900));
+  const logicalHeight = Math.max(1, Number(canvasScore.dataset.logicalHeight || canvasScore.clientHeight || 520));
+  const normalizedX = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+  const normalizedY = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+  return {
+    x: normalizedX * logicalWidth,
+    y: normalizedY * logicalHeight
+  };
+}
+
+function scoreEditorSubdivisionBeats() {
+  if (!scoreEditing || !Array.isArray(scoreEditing.events) || scoreEditing.events.length === 0) {
+    return 0.25;
+  }
+  let minimum = null;
+  scoreEditing.events.forEach((event) => {
+    const value = Number(event && event.duration_beats);
+    if (!Number.isFinite(value)) {
+      return;
+    }
+    const normalized = Math.max(0.0625, value);
+    if (minimum === null || normalized < minimum) {
+      minimum = normalized;
+    }
+  });
+  return minimum === null ? 0.25 : minimum;
+}
+
+function scoreEventsAtAbsoluteBeat(absoluteBeat) {
+  if (!scoreEditing) {
+    return [];
+  }
+  const beatsPerPage = scoreStorageBeatsPerPage(scoreEditing);
+  const tolerance = 0.0001;
+  const target = Number(absoluteBeat) || 0;
+  return (scoreEditing.events || []).filter((event) => {
+    const noteType = scoreTypeMap()[event.note_type] || { is_rest: false };
+    if (noteType.is_rest) {
+      return false;
+    }
+    const startBeat = scoreEventAbsoluteStartBeat(event, beatsPerPage);
+    return Math.abs(startBeat - target) <= tolerance;
+  });
+}
+
+function scoreMainSnapGuidePoint(rawX, rawY) {
+  if (!scoreEditing) {
+    return null;
+  }
+  const geometry = scoreGeometryFromPoint(rawX, rawY);
+  if (!geometry) {
+    return null;
+  }
+  const clampedX = Math.max(geometry.xLeft, Math.min(geometry.xRight, Number(rawX) || geometry.xLeft));
+  const ratio = Math.max(
+    0,
+    Math.min(
+      1,
+      (clampedX - geometry.xLeft) / Math.max(1, geometry.xRight - geometry.xLeft)
+    )
+  );
+  const rawBeat = ratio * geometry.beatsInSystem;
+  const step = scoreEditorSubdivisionBeats();
+  const snappedBeat = Math.max(0, Math.round(rawBeat / step) * step);
+  const snappedX = geometry.xLeft
+    + (snappedBeat / Math.max(0.001, geometry.beatsInSystem))
+    * (geometry.xRight - geometry.xLeft);
+  const trebleCenter = (geometry.trebleTop + geometry.trebleBottom) / 2;
+  const bassCenter = (geometry.bassTop + geometry.bassBottom) / 2;
+  const useBass = Math.abs(rawY - bassCenter) < Math.abs(rawY - trebleCenter);
+  const staffBottom = useBass ? geometry.bassBottom : geometry.trebleBottom;
+  const anchorPitch = useBass ? geometry.lowerAnchorPitch : geometry.upperAnchorPitch;
+  const stepFromBottom = Math.round((staffBottom - rawY) / (geometry.spacing / 2));
+  const snappedY = staffBottom - stepFromBottom * (geometry.spacing / 2);
+  const absoluteBeat = geometry.systemGlobalIndex * geometry.beatsInSystem + snappedBeat;
+  const events = scoreEventsAtAbsoluteBeat(absoluteBeat);
+  const pitches = events
+    .map((event) => Number(event.pitch))
+    .filter((pitch) => Number.isInteger(pitch) && pitch >= 0 && pitch <= 127);
+  const tempo = Math.max(20, Number(scoreEditing.tempo) || 120);
+  return {
+    x: snappedX,
+    y: snappedY,
+    xLeft: geometry.xLeft,
+    xRight: geometry.xRight,
+    top: geometry.top,
+    bottom: geometry.bottom,
+    rawX: clampedX,
+    rawY,
+    staff: useBass ? "bass" : "treble",
+    anchorPitch,
+    step: stepFromBottom,
+    absoluteBeat,
+    positionSeconds: absoluteBeat * (60 / tempo),
+    hasActiveNotes: pitches.length > 0,
+    pitches: Array.from(new Set(pitches)).sort((a, b) => a - b)
+  };
+}
+
+function ensureScoreMainGuidePoint() {
+  if (!scoreEditing || !Array.isArray(scoreGeometry) || scoreGeometry.length === 0) {
+    scoreMainGuidePoint = null;
+    return;
+  }
+  if (!scoreMainGuidePoint) {
+    const geometry = scoreGeometry[0];
+    const centerX = (geometry.xLeft + geometry.xRight) / 2;
+    const centerY = (geometry.trebleTop + geometry.bassBottom) / 2;
+    scoreMainGuidePoint = scoreMainSnapGuidePoint(centerX, centerY);
+    return;
+  }
+  scoreMainGuidePoint = scoreMainSnapGuidePoint(scoreMainGuidePoint.rawX, scoreMainGuidePoint.rawY);
+}
+
+function drawScoreMainGuide(context) {
+  if (!scoreMainGuidePoint || !context) {
+    return;
+  }
+  context.save();
+  context.strokeStyle = "rgba(110, 110, 110, 0.9)";
+  context.lineWidth = 1;
+  context.setLineDash([5, 4]);
+  context.beginPath();
+  context.moveTo(scoreMainGuidePoint.x, scoreMainGuidePoint.top);
+  context.lineTo(scoreMainGuidePoint.x, scoreMainGuidePoint.bottom);
+  context.stroke();
+  context.beginPath();
+  context.moveTo(scoreMainGuidePoint.xLeft, scoreMainGuidePoint.y);
+  context.lineTo(scoreMainGuidePoint.xRight, scoreMainGuidePoint.y);
+  context.stroke();
+  context.setLineDash([]);
+  context.fillStyle = "rgba(95, 95, 95, 0.95)";
+  context.beginPath();
+  context.arc(scoreMainGuidePoint.x, scoreMainGuidePoint.y, 3.1, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
+}
+
+function updateScoreMainGuideFromClientPoint(clientX, clientY, redraw = true) {
+  const point = scoreMainCanvasPoint(clientX, clientY);
+  if (!point) {
+    return;
+  }
+  const snapped = scoreMainSnapGuidePoint(point.x, point.y);
+  if (!snapped) {
+    return;
+  }
+  scoreMainGuidePoint = snapped;
+  if (redraw) {
+    drawScoreCanvas();
+  }
 }
 
 function renderScoreEditButtons(buttons) {
@@ -4795,6 +5635,7 @@ function renderScoreEditButtons(buttons) {
 }
 
 function openScoreStaffEditorFromCanvasPoint(clientX, clientY) {
+  if (isScoreEditorPlaybackMode()) return;
   if (!scoreEditing) return;
   const canvasScore = document.getElementById("scoreCanvas");
   if (!canvasScore) return;
@@ -4816,8 +5657,28 @@ function openScoreStaffEditorFromCanvasPoint(clientX, clientY) {
   openScoreStaffEditor(geometry.systemGlobalIndex, staff);
 }
 
-function onScoreCanvasClick(event) {
+async function seekScoreEditorPlaybackToGuide(guide, options = {}) {
+  if (!guide || !isScoreEditorPlaybackMode()) {
+    return;
+  }
+  const position = Math.max(0, Number(guide.positionSeconds) || 0);
+  const shouldPause = Boolean(options.pauseBeforeSeek);
+  if (shouldPause && scoreEditorPlaybackState && scoreEditorPlaybackState.playing) {
+    await scoreEditorPlaybackCommand("pause");
+  }
+  queueScoreEditorSeek(position);
+}
+
+async function onScoreCanvasClick(event) {
   if (!event) return;
+  updateScoreMainGuideFromClientPoint(event.clientX, event.clientY, false);
+  if (isScoreEditorPlaybackMode()) {
+    await seekScoreEditorPlaybackToGuide(scoreMainGuidePoint, {
+      pauseBeforeSeek: true
+    });
+    drawScoreCanvas();
+    return;
+  }
   if (event.target && event.target.classList && event.target.classList.contains("score-staff-edit-btn")) {
     return;
   }
@@ -4827,11 +5688,35 @@ function onScoreCanvasClick(event) {
 function onScoreCanvasContextMenu(event) {
   if (!event) return false;
   event.preventDefault();
+  if (isScoreEditorPlaybackMode()) {
+    updateScoreMainGuideFromClientPoint(event.clientX, event.clientY, true);
+    return false;
+  }
   if (!scoreEditing) {
     return false;
   }
   openScoreStaffEditorFromCanvasPoint(event.clientX, event.clientY);
   return false;
+}
+
+function onScoreCanvasMove(event) {
+  if (!event) return;
+  updateScoreMainGuideFromClientPoint(event.clientX, event.clientY, true);
+  if (!isScoreEditorPlaybackMode()) {
+    return;
+  }
+  if (!scoreEditorPlaybackState || scoreEditorPlaybackState.playing) {
+    return;
+  }
+  seekScoreEditorPlaybackToGuide(scoreMainGuidePoint);
+}
+
+function onScoreCanvasLeave(_event) {
+  if (!scoreEditing) {
+    return;
+  }
+  ensureScoreMainGuidePoint();
+  drawScoreCanvas();
 }
 
 function scoreEventAbsoluteSortValue(event) {
@@ -4867,13 +5752,21 @@ function ensureScoreStaffModal() {
   scoreStaffEditorModal = new bootstrap.Modal(modalElement);
   modalElement.addEventListener("shown.bs.modal", () => {
     drawScoreStaffEditorCanvas();
+    draw();
   });
   modalElement.addEventListener("hidden.bs.modal", () => {
     scoreStaffEditing = null;
     scoreStaffGeometry = null;
     scoreStaffGuidePoint = null;
     scoreStaffEditMode = "add";
+    scoreStaffMappingPreviewEnabled = false;
+    refreshScoreStaffMappingPreviewToggle();
+    clearScoreStaffMappingPreview();
+    if (!isScoreEditorPlaybackMode()) {
+      scoreEditorPlaybackCommand("set_visual", false).catch(() => null);
+    }
     drawScoreCanvas();
+    draw();
   });
 }
 
@@ -4893,6 +5786,55 @@ function syncScoreStaffNoteTypeOptions() {
   }
   const defaultValue = types.some((item) => item.key === "quarter") ? "quarter" : types[0].key;
   select.value = previous && types.some((item) => item.key === previous) ? previous : defaultValue;
+  refreshScoreStaffAccidentalControl();
+}
+
+function syncScoreStaffAccidentalOptions() {
+  const select = document.getElementById("scoreStaffAccidental");
+  if (!select) {
+    return;
+  }
+  const previous = normalizeScoreAccidental(select.value, "natural");
+  select.innerHTML = "";
+  const options = Array.isArray(scoreCatalog && scoreCatalog.accidental_options)
+    ? scoreCatalog.accidental_options
+    : [];
+  const fallbackOptions = [
+    { key: "natural", label: "Natural" },
+    { key: "flat", label: "Bemol" },
+    { key: "sharp", label: "Sostenido" }
+  ];
+  const source = options.length > 0 ? options : fallbackOptions;
+  source.forEach((item) => {
+    const key = normalizeScoreAccidental(item && item.key, "natural");
+    const label = String(item && item.label ? item.label : key);
+    select.add(new Option(label, key));
+  });
+  const valid = Array.from(select.options).map((option) => option.value);
+  select.value = valid.includes(previous) ? previous : "natural";
+  refreshScoreStaffAccidentalControl();
+}
+
+function scoreStaffSelectedAccidental() {
+  const select = document.getElementById("scoreStaffAccidental");
+  if (!select) {
+    return "natural";
+  }
+  return normalizeScoreAccidental(select.value, "natural");
+}
+
+function refreshScoreStaffAccidentalControl() {
+  const noteTypeSelect = document.getElementById("scoreStaffNoteType");
+  const accidentalSelect = document.getElementById("scoreStaffAccidental");
+  if (!noteTypeSelect || !accidentalSelect) {
+    return;
+  }
+  const noteType = String(noteTypeSelect.value || "quarter");
+  const noteInfo = scoreTypeMap()[noteType] || { is_rest: false };
+  accidentalSelect.disabled = Boolean(noteInfo.is_rest);
+  if (noteInfo.is_rest) {
+    accidentalSelect.value = "natural";
+  }
 }
 
 function setScoreStaffEditMode(mode) {
@@ -4918,6 +5860,95 @@ function setScoreStaffEditMode(mode) {
     flipButton.classList.toggle("btn-info", scoreStaffEditMode === "flip");
     flipButton.classList.toggle("btn-outline-info", scoreStaffEditMode !== "flip");
   }
+}
+
+function refreshScoreStaffMappingPreviewToggle() {
+  const button = document.getElementById("scoreStaffMappingPreviewToggle");
+  if (!button) {
+    return;
+  }
+  button.classList.toggle("btn-info", scoreStaffMappingPreviewEnabled);
+  button.classList.toggle("btn-outline-light", !scoreStaffMappingPreviewEnabled);
+}
+
+function toggleScoreStaffMappingPreview() {
+  scoreStaffMappingPreviewEnabled = !scoreStaffMappingPreviewEnabled;
+  refreshScoreStaffMappingPreviewToggle();
+  if (!scoreStaffMappingPreviewEnabled) {
+    clearScoreStaffMappingPreview();
+    return;
+  }
+  if (scoreStaffGuidePoint && !scoreStaffGuidePoint.isRest && scoreStaffGeometry) {
+    const naturalPitch = scoreNaturalPitch(
+      scoreStaffGeometry.anchorPitch,
+      Number(scoreStaffGuidePoint.step || 0)
+    );
+    const previewPitch = scorePitchFromNaturalAndAccidental(
+      naturalPitch,
+      scoreStaffSelectedAccidental()
+    );
+    if (Number.isInteger(previewPitch)) {
+      queueScoreStaffMappingPreview([previewPitch]);
+      return;
+    }
+  }
+  clearScoreStaffMappingPreview();
+}
+
+function scoreStaffPreviewPitchFromGuide() {
+  if (!scoreStaffMappingPreviewEnabled || !scoreStaffGuidePoint || !scoreStaffGeometry) {
+    return [];
+  }
+  const noteType = String((document.getElementById("scoreStaffNoteType") || {}).value || "quarter");
+  const noteInfo = scoreTypeMap()[noteType] || { is_rest: false };
+  if (noteInfo.is_rest || scoreStaffGuidePoint.isRest) {
+    return [];
+  }
+  const naturalPitch = scoreNaturalPitch(
+    scoreStaffGeometry.anchorPitch,
+    Number(scoreStaffGuidePoint.step || 0)
+  );
+  const pitch = scorePitchFromNaturalAndAccidental(
+    naturalPitch,
+    scoreStaffSelectedAccidental()
+  );
+  if (!Number.isInteger(pitch)) {
+    return [];
+  }
+  return [pitch];
+}
+
+function updateScoreStaffMappingPreviewFromGuide() {
+  if (!scoreStaffMappingPreviewEnabled) {
+    return;
+  }
+  queueScoreStaffMappingPreview(scoreStaffPreviewPitchFromGuide());
+}
+
+function flashScoreStaffMappingPitches(pitches) {
+  const normalized = Array.isArray(pitches)
+    ? pitches.filter((pitch) => Number.isInteger(pitch))
+    : [];
+  if (normalized.length === 0) {
+    return;
+  }
+  queueScoreStaffMappingPreview(normalized);
+  setTimeout(() => queueScoreStaffMappingPreview([]), 90);
+  setTimeout(() => queueScoreStaffMappingPreview(normalized), 180);
+  setTimeout(() => queueScoreStaffMappingPreview([]), 270);
+}
+
+function triggerScoreStaffInsertedNoteFeedback(event, absoluteBeat) {
+  const pitch = Number(event && event.pitch);
+  if (!Number.isInteger(pitch)) {
+    return;
+  }
+  flashScoreStaffMappingPitches([pitch]);
+  const tempo = Math.max(20, Number(scoreEditing && scoreEditing.tempo) || 120);
+  const positionSeconds = Math.max(0, Number(absoluteBeat) || 0) * (60 / tempo);
+  setTimeout(() => {
+    scoreEditorPlaybackCommand("pulse_at", positionSeconds, { forceScore: true }).catch(() => null);
+  }, 320);
 }
 
 function scoreEventsForStaffSystem(systemGlobalIndex, staff) {
@@ -4961,7 +5992,7 @@ function scoreHasOverlappingEventAtPosition(systemGlobalIndex, staff, absoluteBe
 }
 
 function openScoreStaffEditor(systemGlobalIndex, staff) {
-  if (!scoreEditing) {
+  if (!scoreEditing || isScoreEditorPlaybackMode()) {
     return;
   }
   ensureScoreStaffModal();
@@ -4969,12 +6000,14 @@ function openScoreStaffEditor(systemGlobalIndex, staff) {
     return;
   }
   syncScoreStaffNoteTypeOptions();
+  syncScoreStaffAccidentalOptions();
   const safeStaff = staff === "bass" ? "bass" : "treble";
   scoreStaffEditing = {
     systemGlobalIndex: Math.max(0, Number(systemGlobalIndex) || 0),
     staff: safeStaff
   };
   scoreStaffGuidePoint = null;
+  scoreStaffMappingPreviewEnabled = false;
   const title = document.getElementById("scoreStaffEditorTitle");
   if (title) {
     const handLabel = safeStaff === "bass" ? "Mano izquierda" : "Mano derecha";
@@ -4986,7 +6019,10 @@ function openScoreStaffEditor(systemGlobalIndex, staff) {
     info.textContent = `${beats.toFixed(2)} beats por renglón`;
   }
   setScoreStaffEditMode("add");
+  refreshScoreStaffMappingPreviewToggle();
+  clearScoreStaffMappingPreview();
   scoreStaffEditorModal.show();
+  scoreEditorPlaybackCommand("set_visual", true, { forceScore: true }).catch(() => null);
   window.requestAnimationFrame(() => {
     drawScoreStaffEditorCanvas();
   });
@@ -5153,7 +6189,10 @@ function drawScoreStaffEditorCanvas() {
     if (info.is_rest) {
       return;
     }
-    const step = scoreStepsFromPitch(anchorPitch, Number(event.pitch || anchorPitch));
+    const step = scoreStepsFromPitch(
+      anchorPitch,
+      scoreDisplayPitchForEvent(event, anchorPitch)
+    );
     minStep = Math.min(minStep, step);
     maxStep = Math.max(maxStep, step);
   });
@@ -5248,7 +6287,10 @@ function drawScoreStaffEditorCanvas() {
       if (!(xEnd > xStart + 0.2)) {
         return;
       }
-      const stepFromBottom = scoreStepsFromPitch(anchorPitch, Number(event.pitch || anchorPitch));
+      const stepFromBottom = scoreStepsFromPitch(
+        anchorPitch,
+        scoreDisplayPitchForEvent(event, anchorPitch)
+      );
       const y = staffBottom - stepFromBottom * (spacing / 2);
       context.beginPath();
       context.moveTo(xStart, y);
@@ -5278,7 +6320,11 @@ function drawScoreStaffEditorCanvas() {
       );
       return;
     }
-    const stepFromBottom = scoreStepsFromPitch(anchorPitch, Number(event.pitch || anchorPitch));
+    const accidental = scoreAccidentalFromEvent(event);
+    const stepFromBottom = scoreStepsFromPitch(
+      anchorPitch,
+      scoreDisplayPitchForEvent(event, anchorPitch)
+    );
     const y = staffBottom - stepFromBottom * (spacing / 2);
     const stemDown = scoreEventStemDown(event, stepFromBottom);
     drawLedgerLines(
@@ -5325,6 +6371,31 @@ function drawScoreStaffEditorCanvas() {
         anchorYRatio: SCORE_NOTE_HEAD_ANCHOR_RATIO.y
       }
     );
+    if (accidental !== "natural") {
+      const accidentalSymbolKey = scoreSymbolKeyForAccidental(accidental);
+      if (accidentalSymbolKey) {
+        drawScoreSymbol(
+          context,
+          accidentalSymbolKey,
+          x - Math.max(8, spacing * 1.1),
+          y,
+          Math.max(16, spacing * 2.8),
+          () => {
+            context.save();
+            context.fillStyle = "#111111";
+            context.font = `bold ${Math.max(14, spacing * 2.2)}px Segoe UI`;
+            context.textAlign = "center";
+            context.textBaseline = "middle";
+            context.fillText(accidental === "flat" ? "♭" : "♯", x - Math.max(8, spacing), y);
+            context.restore();
+          },
+          {
+            anchorXRatio: 0.5,
+            anchorYRatio: 0.54
+          }
+        );
+      }
+    }
   });
 
   scoreStaffGeometry = {
@@ -5340,6 +6411,7 @@ function drawScoreStaffEditorCanvas() {
   };
   ensureScoreStaffGuidePoint();
   drawScoreStaffGuide(context);
+  updateScoreStaffMappingPreviewFromGuide();
 }
 
 function addScoreEventFromStaffCanvas(clientX, clientY) {
@@ -5366,10 +6438,17 @@ function addScoreEventFromStaffCanvas(clientX, clientY) {
   const absoluteBeat = scoreStaffGeometry.systemGlobalIndex * scoreStaffGeometry.beatsInSystem + Math.max(0, snapped);
   const stored = scoreStoredPositionFromAbsoluteBeat(scoreEditing, absoluteBeat);
   let pitch = null;
+  let accidental = null;
   let stemDown = null;
   if (!noteInfo.is_rest) {
     const steps = Number(guide.step || 0);
-    pitch = scoreNaturalPitch(scoreStaffGeometry.anchorPitch, steps);
+    const naturalPitch = scoreNaturalPitch(scoreStaffGeometry.anchorPitch, steps);
+    accidental = scoreStaffSelectedAccidental();
+    pitch = scorePitchFromNaturalAndAccidental(naturalPitch, accidental);
+    if (!Number.isInteger(pitch)) {
+      showBanner("La alteración seleccionada no aplica a esa nota.", "warning");
+      return;
+    }
     stemDown = scoreStemDownFromStep(steps);
   }
   const hasOverlap = scoreHasOverlappingEventAtPosition(
@@ -5384,7 +6463,7 @@ function addScoreEventFromStaffCanvas(clientX, clientY) {
     return;
   }
   scoreEditing.events = scoreEditing.events || [];
-  scoreEditing.events.push({
+  const createdEvent = {
     id: nextScoreEventId(),
     page: stored.page,
     start_beat: stored.startBeat,
@@ -5392,12 +6471,20 @@ function addScoreEventFromStaffCanvas(clientX, clientY) {
     note_type: noteType,
     staff: scoreStaffGeometry.staff,
     pitch,
+    accidental,
     stem_down: stemDown,
     velocity: 84
-  });
+  };
+  scoreEditing.events.push(createdEvent);
   sortScoreEvents();
+  markScoreEditorPlaybackDirty();
   drawScoreStaffEditorCanvas();
   drawScoreCanvas();
+  if (!noteInfo.is_rest && Number.isInteger(pitch)) {
+    triggerScoreStaffInsertedNoteFeedback(createdEvent, absoluteBeat);
+  } else if (isScoreEditorPlaybackMode() || scoreStaffEditing) {
+    scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
+  }
 }
 
 function deleteScoreEventFromStaffCanvas(clientX, clientY) {
@@ -5409,8 +6496,12 @@ function deleteScoreEventFromStaffCanvas(clientX, clientY) {
   }
   scoreEditing.events.splice(closest, 1);
   sortScoreEvents();
+  markScoreEditorPlaybackDirty();
   drawScoreStaffEditorCanvas();
   drawScoreCanvas();
+  if (isScoreEditorPlaybackMode() || scoreStaffEditing) {
+    scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
+  }
 }
 
 function findClosestScoreStaffEventIndex(clientX, clientY, options = {}) {
@@ -5439,8 +6530,9 @@ function findClosestScoreStaffEventIndex(clientX, clientY, options = {}) {
     }
     let sy = scoreStaffGeometry.staffBottom - 2 * scoreStaffGeometry.spacing;
     if (!noteType.is_rest) {
+      const displayPitch = scoreDisplayPitchForEvent(event, scoreStaffGeometry.anchorPitch);
       sy = scoreStaffGeometry.staffBottom
-        - scoreStepsFromPitch(scoreStaffGeometry.anchorPitch, Number(event.pitch || scoreStaffGeometry.anchorPitch))
+        - scoreStepsFromPitch(scoreStaffGeometry.anchorPitch, displayPitch)
         * (scoreStaffGeometry.spacing / 2);
     }
     const distance = Math.hypot(sx - point.x, sy - point.y);
@@ -5467,15 +6559,81 @@ function toggleScoreEventStemFromStaffCanvas(clientX, clientY) {
   if (noteType.is_rest) {
     return;
   }
-  const step = scoreStepsFromPitch(scoreStaffGeometry.anchorPitch, Number(event.pitch || scoreStaffGeometry.anchorPitch));
+  const step = scoreStepsFromPitch(
+    scoreStaffGeometry.anchorPitch,
+    scoreDisplayPitchForEvent(event, scoreStaffGeometry.anchorPitch)
+  );
   const currentStemDown = scoreEventStemDown(event, step);
   event.stem_down = !currentStemDown;
+  markScoreEditorPlaybackDirty();
   drawScoreStaffEditorCanvas();
   drawScoreCanvas();
+  if (isScoreEditorPlaybackMode() || scoreStaffEditing) {
+    scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
+  }
+}
+
+function updateScoreEventAccidentalFromStaffCanvas(clientX, clientY) {
+  const closest = findClosestScoreStaffEventIndex(clientX, clientY, {
+    includeRests: false
+  });
+  if (closest < 0 || !scoreEditing || !Array.isArray(scoreEditing.events)) {
+    return false;
+  }
+  const event = scoreEditing.events[closest];
+  if (!event) {
+    return false;
+  }
+  const noteType = scoreTypeMap()[event.note_type] || { is_rest: false };
+  if (noteType.is_rest) {
+    return false;
+  }
+  const targetAccidental = scoreStaffSelectedAccidental();
+  const displayPitch = scoreDisplayPitchForEvent(event, scoreStaffGeometry.anchorPitch);
+  const targetPitch = scorePitchFromNaturalAndAccidental(displayPitch, targetAccidental);
+  if (!Number.isInteger(targetPitch)) {
+    showBanner("La alteración seleccionada no aplica a esa nota.", "warning");
+    return true;
+  }
+  const beatsPerPage = scoreStorageBeatsPerPage(scoreEditing);
+  const targetStart = scoreEventAbsoluteStartBeat(event, beatsPerPage);
+  const targetStaff = scoreEventStaff(event);
+  const conflict = scoreEditing.events.some((otherEvent, otherIndex) => {
+    if (otherIndex === closest) {
+      return false;
+    }
+    const otherType = scoreTypeMap()[otherEvent.note_type] || { is_rest: false };
+    if (otherType.is_rest) {
+      return false;
+    }
+    if (scoreEventStaff(otherEvent) !== targetStaff) {
+      return false;
+    }
+    const otherStart = scoreEventAbsoluteStartBeat(otherEvent, beatsPerPage);
+    if (Math.abs(otherStart - targetStart) > 0.0001) {
+      return false;
+    }
+    return Number(otherEvent.pitch) === targetPitch;
+  });
+  if (conflict) {
+    showBanner("Ya existe una nota con esa alteración en el mismo tiempo.", "warning");
+    return true;
+  }
+  const currentAccidental = scoreAccidentalFromEvent(event);
+  if (Number(event.pitch) === targetPitch && currentAccidental === targetAccidental) {
+    return true;
+  }
+  event.pitch = targetPitch;
+  event.accidental = targetAccidental;
+  markScoreEditorPlaybackDirty();
+  drawScoreStaffEditorCanvas();
+  drawScoreCanvas();
+  triggerScoreStaffInsertedNoteFeedback(event, targetStart);
+  return true;
 }
 
 function onScoreStaffCanvasClick(event) {
-  if (!event) return;
+  if (!event || isScoreEditorPlaybackMode()) return;
   updateScoreStaffGuideFromClientPoint(event.clientX, event.clientY, false);
   if (scoreStaffEditMode === "delete") {
     deleteScoreEventFromStaffCanvas(event.clientX, event.clientY);
@@ -5485,11 +6643,16 @@ function onScoreStaffCanvasClick(event) {
     toggleScoreEventStemFromStaffCanvas(event.clientX, event.clientY);
     return;
   }
+  const currentNoteType = String((document.getElementById("scoreStaffNoteType") || {}).value || "quarter");
+  const currentInfo = scoreTypeMap()[currentNoteType] || { is_rest: false };
+  if (!currentInfo.is_rest && updateScoreEventAccidentalFromStaffCanvas(event.clientX, event.clientY)) {
+    return;
+  }
   addScoreEventFromStaffCanvas(event.clientX, event.clientY);
 }
 
 function onScoreStaffCanvasContextMenu(event) {
-  if (!event) return false;
+  if (!event || isScoreEditorPlaybackMode()) return false;
   event.preventDefault();
   updateScoreStaffGuideFromClientPoint(event.clientX, event.clientY, false);
   deleteScoreEventFromStaffCanvas(event.clientX, event.clientY);
@@ -5497,11 +6660,16 @@ function onScoreStaffCanvasContextMenu(event) {
 }
 
 function onScoreStaffCanvasMove(event) {
-  if (!event) return;
+  if (!event || isScoreEditorPlaybackMode()) return;
   updateScoreStaffGuideFromClientPoint(event.clientX, event.clientY, true);
+  updateScoreStaffMappingPreviewFromGuide();
 }
 
 function closeScoreStaffEditor() {
+  clearScoreStaffMappingPreview();
+  if (!isScoreEditorPlaybackMode()) {
+    scoreEditorPlaybackCommand("set_visual", false).catch(() => null);
+  }
   if (scoreStaffEditorModal) {
     scoreStaffEditorModal.hide();
   }
@@ -5539,28 +6707,26 @@ function scorePageForSystemIndex(pages, systemIndex) {
   return Math.max(0, pages.length - 1);
 }
 
-function scoreExecutionCanvasLogicalSize(canvas) {
+function scoreExecutionCanvasLogicalSize(canvas, options = {}) {
   if (!canvas) {
-    return { width: 320, height: 200, pageWidth: 320, pageHeight: 200 };
+    return { width: 320, height: 200, pageWidth: 320, pageHeight: 200, contentTop: 12 };
   }
   const width = Math.max(320, Math.round(canvas.clientWidth || 320));
-  const height = Math.max(200, Math.round(canvas.clientHeight || 200));
+  const zoom = Math.max(0.6, Number(options.zoom) || 1);
+  const minHeight = Math.max(200, Number(options.minHeight) || 200);
+  const contentTop = 12;
   const pageAspect = (typeof SCORE_PAGE_ASPECT === "number" && SCORE_PAGE_ASPECT > 0)
     ? SCORE_PAGE_ASPECT
     : (216 / 330);
-  const availableWidth = Math.max(120, width - 18);
-  const availableHeight = Math.max(120, height - 18);
-  let pageWidth = Math.min(availableWidth, availableHeight * pageAspect);
-  let pageHeight = pageWidth / pageAspect;
-  if (pageHeight > availableHeight) {
-    pageHeight = availableHeight;
-    pageWidth = pageHeight * pageAspect;
-  }
+  const pageWidth = Math.max(120, Math.round(width - 18));
+  const pageHeight = Math.max(160, Math.round(pageWidth / pageAspect));
+  const height = Math.max(minHeight, Math.round(pageHeight * zoom + contentTop + 12));
   return {
     width,
     height,
-    pageWidth: Math.max(120, Math.round(pageWidth)),
-    pageHeight: Math.max(160, Math.round(pageHeight))
+    pageWidth,
+    pageHeight,
+    contentTop
   };
 }
 
@@ -5578,12 +6744,13 @@ function scoreExecutionPageLayout(score, canvas) {
   };
 }
 
-function scoreSynchronizedStartPage(score, pageLayout = null) {
+function scoreSynchronizedStartPage(score, pageLayout = null, visiblePages = 2) {
   const pages = pageLayout && Array.isArray(pageLayout.pages)
     ? pageLayout.pages
     : [];
   const totalPages = Math.max(1, pages.length || scorePageCount(score));
-  const maxStart = Math.max(0, totalPages - 2);
+  const clampedVisiblePages = Math.max(1, Math.min(2, Number(visiblePages) || 2));
+  const maxStart = Math.max(0, totalPages - clampedVisiblePages);
   const beatsInSystem = Math.max(0.001, scoreBeatsPerSystem(score));
   const tempo = Math.max(20, Number(score.tempo) || 120);
   const secondsPerBeat = 60 / tempo;
@@ -5725,22 +6892,9 @@ function scheduleScoreExecCatalogLoad() {
     });
 }
 
-function drawScoreExecutionCanvas(canvas, score, page, renderOptions = {}) {
-  if (!canvas) return;
-  const size = scoreExecutionCanvasLogicalSize(canvas);
-  const width = size.width;
-  const height = size.height;
-  if (canvas.width !== width) canvas.width = width;
-  if (canvas.height !== height) canvas.height = height;
-  const context = canvas.getContext("2d");
-  context.clearRect(0, 0, width, height);
-  context.fillStyle = "#0f192a";
-  context.fillRect(0, 0, width, height);
-
-  const pageWidth = size.pageWidth;
-  const pageHeight = size.pageHeight;
-  const scaledWidth = pageWidth;
-  const scaledHeight = pageHeight;
+function getScoreExecutionPageBuffer(score, page, renderOptions = {}, size = {}) {
+  const scaledWidth = Math.max(120, Math.round(size.pageWidth || 320));
+  const scaledHeight = Math.max(160, Math.round(size.pageHeight || 200));
   const beat = Number.isFinite(renderOptions.currentBeat)
     ? renderOptions.currentBeat
     : scoreCurrentBeat(score);
@@ -5779,20 +6933,21 @@ function drawScoreExecutionCanvas(canvas, score, page, renderOptions = {}) {
     palette.right_active_color,
     symbolState
   ].join("|");
-  const cacheKey = [canvas.id || "score", page, scaledWidth, scaledHeight].join("|");
+  const cacheKey = ["score-exec-page", page, scaledWidth, scaledHeight].join("|");
   let buffer = scoreExecPageBufferCache.get(cacheKey);
   if (!buffer) {
     buffer = {
       canvas: document.createElement("canvas"),
-      renderKey: ""
+      renderKey: "",
+      pageRender: null
     };
     scoreExecPageBufferCache.set(cacheKey, buffer);
   }
   if (buffer.canvas.width !== scaledWidth) buffer.canvas.width = scaledWidth;
   if (buffer.canvas.height !== scaledHeight) buffer.canvas.height = scaledHeight;
-  if (buffer.renderKey !== renderKey) {
+  if (buffer.renderKey !== renderKey || !buffer.pageRender) {
     const offContext = buffer.canvas.getContext("2d");
-    drawScorePage(offContext, score, page, {
+    buffer.pageRender = drawScorePage(offContext, score, page, {
       includeHeader: false,
       width: scaledWidth,
       height: scaledHeight,
@@ -5807,12 +6962,150 @@ function drawScoreExecutionCanvas(canvas, score, page, renderOptions = {}) {
     });
     buffer.renderKey = renderKey;
   }
+  return buffer;
+}
+
+function drawScoreExecutionCanvas(canvas, score, page, renderOptions = {}) {
+  if (!canvas || typeof canvas.getContext !== "function") return null;
+  const size = scoreExecutionCanvasLogicalSize(canvas, {
+    zoom: scoreExecZoom,
+    minHeight: 240
+  });
+  const width = size.width;
+  const height = size.height;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const context = canvas.getContext("2d");
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = "#0f192a";
+  context.fillRect(0, 0, width, height);
+
+  const pageWidth = size.pageWidth;
+  const pageHeight = size.pageHeight;
+  const buffer = getScoreExecutionPageBuffer(score, page, renderOptions, {
+    pageWidth,
+    pageHeight
+  });
 
   const drawWidth = pageWidth * scoreExecZoom;
   const drawHeight = pageHeight * scoreExecZoom;
   const drawX = (width - drawWidth) / 2 + scoreExecOffsetX;
-  const drawY = (height - drawHeight) / 2 + scoreExecOffsetY;
+  const drawY = size.contentTop + scoreExecOffsetY;
   context.drawImage(buffer.canvas, drawX, drawY, drawWidth, drawHeight);
+  return {
+    page,
+    canvas,
+    size,
+    buffer,
+    drawX,
+    drawY,
+    drawWidth,
+    drawHeight
+  };
+}
+
+function scoreExecutionCurrentSystemIndex(score, pageLayouts = []) {
+  const beatsInSystem = Math.max(0.001, scoreBeatsPerSystem(score));
+  const tempo = Math.max(20, Number(score.tempo) || 120);
+  const secondsPerBeat = 60 / tempo;
+  const positionSeconds = effectivePianoPositionSeconds();
+  const currentBeat = positionSeconds / Math.max(0.001, secondsPerBeat);
+  const maxSystemIndex = Array.isArray(pageLayouts) && pageLayouts.length > 0
+    ? pageLayouts.reduce((maxValue, item) => {
+      const start = Number(item && item.startSystem) || 0;
+      const count = Number(item && item.count) || 0;
+      return Math.max(maxValue, start + count - 1);
+    }, 0)
+    : Math.max(0, scoreStorageSystemsPerPage(score) * scorePageCount(score) - 1);
+  const systemIndex = Math.max(0, Math.floor(currentBeat / beatsInSystem));
+  return Math.max(0, Math.min(maxSystemIndex, systemIndex));
+}
+
+function syncScoreExecPagesPanelState() {
+  const pagesToggle = document.getElementById("scoreExecPagesToggle");
+  const pagesBody = document.getElementById("scoreExecPagesBody");
+  const pagesExpanded = Boolean(scoreExecPagesExpanded);
+  if (pagesToggle) {
+    pagesToggle.setAttribute("aria-expanded", pagesExpanded ? "true" : "false");
+    pagesToggle.textContent = pagesExpanded
+      ? "▾ Hojas de partitura"
+      : "▸ Hojas de partitura";
+  }
+  if (pagesBody) {
+    pagesBody.hidden = !pagesExpanded;
+  }
+  return pagesExpanded;
+}
+
+function toggleScoreExecPagesPanel() {
+  scoreExecPagesExpanded = !scoreExecPagesExpanded;
+  syncScoreExecPagesPanelState();
+  requestScoreExecutionViewerRender(true);
+}
+
+function setScoreExecPagesExpanded(value, options = {}) {
+  scoreExecPagesExpanded = Boolean(value);
+  syncScoreExecPagesPanelState();
+  if (options.requestRender !== false) {
+    requestScoreExecutionViewerRender(true);
+  }
+}
+
+function resetScoreExecAutoScrollState(side = "") {
+  if (side === "left" || side === "right") {
+    scoreExecAutoScrollState[side] = { top: 0, atMs: 0 };
+    return;
+  }
+  scoreExecAutoScrollState = {
+    left: { top: 0, atMs: 0 },
+    right: { top: 0, atMs: 0 }
+  };
+}
+
+function autoScrollScoreExecutionPage(scrollContainer, drawInfo, currentSystemIndex, shouldAutoScroll, side = "left") {
+  if (!scrollContainer || !drawInfo || !shouldAutoScroll) {
+    return;
+  }
+  if (!drawInfo.canvas) {
+    return;
+  }
+  const systems = (drawInfo.buffer && drawInfo.buffer.pageRender && drawInfo.buffer.pageRender.geometryList) || [];
+  const geometry = systems.find((item) => Number(item.systemGlobalIndex) === currentSystemIndex);
+  if (!geometry) {
+    return;
+  }
+  const canvas = drawInfo.canvas;
+  const scaleY = canvas.height > 0 ? (canvas.clientHeight / canvas.height) : 1;
+  const systemCenter = (geometry.trebleTop + geometry.bassBottom) * 0.5;
+  const targetContentY = (canvas.offsetTop || 0) + (drawInfo.drawY + systemCenter * scoreExecZoom) * scaleY;
+  const rawTargetTop = targetContentY - scrollContainer.clientHeight * 0.5;
+  const maxTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+  const targetTop = Math.max(0, Math.min(maxTop, rawTargetTop));
+  const currentTop = Number(scrollContainer.scrollTop) || 0;
+  const distanceToTarget = Math.abs(targetTop - currentTop);
+  if (distanceToTarget < 14) {
+    return;
+  }
+  if (side !== "left" && side !== "right") {
+    side = "left";
+  }
+  const autoScrollState = scoreExecAutoScrollState[side] || { top: 0, atMs: 0 };
+  scoreExecAutoScrollState[side] = autoScrollState;
+  const now = Date.now();
+  const targetDrift = Math.abs(targetTop - autoScrollState.top);
+  if (now - autoScrollState.atMs < 260 && targetDrift < 140) {
+    return;
+  }
+  autoScrollState.top = targetTop;
+  autoScrollState.atMs = now;
+  if (typeof scrollContainer.scrollTo === "function") {
+    scrollContainer.scrollTo({
+      top: targetTop,
+      behavior: "smooth"
+    });
+  } else {
+    scrollContainer.scrollTop = targetTop;
+  }
 }
 
 function renderScoreExecutionViewer() {
@@ -5821,18 +7114,25 @@ function renderScoreExecutionViewer() {
   const overlay = document.getElementById("overlay");
   const message = document.getElementById("scoreExecMessage");
   const pageInfo = document.getElementById("scoreExecPageInfo");
+  const leftScroll = document.getElementById("scoreExecCanvasLeftScroll");
+  const rightScroll = document.getElementById("scoreExecCanvasRightScroll");
   const canvasLeft = document.getElementById("scoreExecCanvasLeft");
   const canvasRight = document.getElementById("scoreExecCanvasRight");
-  if (!viewer || !stream || !overlay || !message || !pageInfo) {
+  if (!viewer || !stream || !overlay || !message || !pageInfo || !leftScroll || !rightScroll) {
     return;
   }
+  const pagesExpanded = syncScoreExecPagesPanelState();
 
   if (!shouldShowScoreExecutionViewer()) {
     setWebEditorStreamEnabled(true);
     viewer.hidden = true;
     stream.hidden = false;
     overlay.hidden = false;
+    updateSceneOverlayCanvasVisibility();
     scoreExecManualUntil = 0;
+    scoreExecLastRightPageIndex = null;
+    resetScoreExecAutoScrollState();
+    setScoreExecPagesExpanded(true, { requestRender: false });
     return;
   }
 
@@ -5840,8 +7140,13 @@ function renderScoreExecutionViewer() {
   viewer.hidden = false;
   stream.hidden = true;
   overlay.hidden = true;
+  if (overlay && overlay.style) {
+    overlay.style.display = "none";
+  }
 
   if (!scoreExecScore) {
+    scoreExecLastRightPageIndex = null;
+    resetScoreExecAutoScrollState();
     pageInfo.textContent = "Páginas -";
     if (scoreExecLoadError) {
       message.textContent = "Error cargando partitura activa: " + scoreExecLoadError;
@@ -5856,12 +7161,14 @@ function renderScoreExecutionViewer() {
     return;
   }
 
-  const executionLayout = scoreExecutionPageLayout(scoreExecScore, canvasLeft);
+  const executionLayout = scoreExecutionPageLayout(scoreExecScore, canvasRight || canvasLeft);
   scoreExecLastPageLayout = executionLayout;
   const pageLayouts = (executionLayout && executionLayout.pages) || [];
   const totalPages = Math.max(1, pageLayouts.length || scorePageCount(scoreExecScore));
-  const maxStart = Math.max(0, totalPages - 2);
-  const syncStart = scoreSynchronizedStartPage(scoreExecScore, executionLayout);
+  const singlePageLayout = isWebLayoutVertical() || totalPages === 1;
+  const visiblePages = singlePageLayout ? 1 : 2;
+  const maxStart = Math.max(0, totalPages - visiblePages);
+  const syncStart = scoreSynchronizedStartPage(scoreExecScore, executionLayout, visiblePages);
   const beat = scoreCurrentBeat(scoreExecScore);
   const typeMap = scoreTypeMap();
   const highlightColors = getScoreHighlightColors();
@@ -5881,6 +7188,11 @@ function renderScoreExecutionViewer() {
   const now = Date.now();
   let startPage = syncStart;
   let previewActive = false;
+  const isPlaying = Boolean(pianoState && pianoState.playing);
+
+  if (isPlaying && scoreExecManualUntil > now) {
+    scoreExecManualUntil = 0;
+  }
 
   if (scoreExecManualUntil > now) {
     if (syncStart !== scoreExecManualSyncPage) {
@@ -5891,33 +7203,77 @@ function renderScoreExecutionViewer() {
     }
   }
 
-  const singlePage = totalPages === 1;
-  if (singlePage) {
-    if (canvasLeft) {
-      canvasLeft.hidden = true;
-    }
-    if (canvasRight) {
-      canvasRight.hidden = false;
-      canvasRight.style.gridColumn = "2";
-    }
-  } else {
-    if (canvasLeft) {
-      canvasLeft.hidden = false;
-    }
-    if (canvasRight) {
-      canvasRight.hidden = false;
-      canvasRight.style.gridColumn = "";
-    }
-  }
-
   const leftPage = startPage;
-  const rightPage = singlePage ? 0 : Math.min(totalPages - 1, startPage + 1);
-  if (!singlePage) {
-    drawScoreExecutionCanvas(canvasLeft, scoreExecScore, leftPage, renderOptions);
+  const rightPage = singlePageLayout
+    ? Math.max(0, Math.min(totalPages - 1, leftPage))
+    : Math.min(totalPages - 1, startPage + 1);
+  const drawInfoByPage = new Map();
+  if (pagesExpanded) {
+    if (singlePageLayout) {
+      leftScroll.hidden = true;
+      rightScroll.hidden = false;
+      if (rightScroll.style) {
+        rightScroll.style.gridColumn = "1 / -1";
+      }
+      if (canvasLeft) {
+        canvasLeft.hidden = true;
+      }
+      if (canvasRight) {
+        canvasRight.hidden = false;
+      }
+      scoreExecLastRightPageIndex = null;
+    } else {
+      leftScroll.hidden = false;
+      rightScroll.hidden = false;
+      if (rightScroll.style) {
+        rightScroll.style.gridColumn = "";
+      }
+      if (canvasLeft) {
+        canvasLeft.hidden = false;
+      }
+      if (canvasRight) {
+        canvasRight.hidden = false;
+      }
+      if (scoreExecLastRightPageIndex !== rightPage) {
+        rightScroll.scrollTop = 0;
+        scoreExecLastRightPageIndex = rightPage;
+      }
+    }
+    if (!singlePageLayout) {
+      const leftInfo = drawScoreExecutionCanvas(canvasLeft, scoreExecScore, leftPage, renderOptions);
+      if (leftInfo) {
+        drawInfoByPage.set(leftPage, leftInfo);
+      }
+    }
+    const rightInfo = drawScoreExecutionCanvas(canvasRight, scoreExecScore, rightPage, renderOptions);
+    if (rightInfo) {
+      drawInfoByPage.set(rightPage, rightInfo);
+    }
   }
-  drawScoreExecutionCanvas(canvasRight, scoreExecScore, rightPage, renderOptions);
-  pageInfo.textContent = singlePage
-    ? `Página 1 / ${totalPages}`
+  const currentSystemIndex = scoreExecutionCurrentSystemIndex(scoreExecScore, pageLayouts);
+  if (pagesExpanded) {
+    if (singlePageLayout) {
+      autoScrollScoreExecutionPage(
+        rightScroll,
+        drawInfoByPage.get(rightPage) || null,
+        currentSystemIndex,
+        isPlaying,
+        "right"
+      );
+      resetScoreExecAutoScrollState("left");
+    } else {
+      autoScrollScoreExecutionPage(
+        leftScroll,
+        drawInfoByPage.get(leftPage) || null,
+        currentSystemIndex,
+        isPlaying,
+        "left"
+      );
+      resetScoreExecAutoScrollState("right");
+    }
+  }
+  pageInfo.textContent = singlePageLayout
+    ? `Página ${rightPage + 1} / ${totalPages}`
     : `Páginas ${leftPage + 1}-${rightPage + 1} / ${totalPages}`;
   message.textContent = previewActive
     ? "Vista previa manual temporal (2s)."
@@ -5952,12 +7308,15 @@ function previewScorePages(deltaPages) {
     return;
   }
   const canvasLeft = document.getElementById("scoreExecCanvasLeft");
-  const executionLayout = scoreExecutionPageLayout(scoreExecScore, canvasLeft);
+  const canvasRight = document.getElementById("scoreExecCanvasRight");
+  const executionLayout = scoreExecutionPageLayout(scoreExecScore, canvasRight || canvasLeft);
   scoreExecLastPageLayout = executionLayout;
   const pageLayouts = (executionLayout && executionLayout.pages) || [];
   const totalPages = Math.max(1, pageLayouts.length || scorePageCount(scoreExecScore));
-  const maxStart = Math.max(0, totalPages - 2);
-  const syncStart = scoreSynchronizedStartPage(scoreExecScore, executionLayout);
+  const singlePageLayout = isWebLayoutVertical() || totalPages === 1;
+  const visiblePages = singlePageLayout ? 1 : 2;
+  const maxStart = Math.max(0, totalPages - visiblePages);
+  const syncStart = scoreSynchronizedStartPage(scoreExecScore, executionLayout, visiblePages);
   const now = Date.now();
   const base = scoreExecManualUntil > now ? scoreExecManualStartPage : syncStart;
   scoreExecManualStartPage = Math.max(0, Math.min(maxStart, base + deltaPages));
@@ -6017,8 +7376,20 @@ if (scorePageInput) {
 const scoreStaffNoteTypeInput = document.getElementById("scoreStaffNoteType");
 if (scoreStaffNoteTypeInput) {
   scoreStaffNoteTypeInput.addEventListener("change", () => {
+    refreshScoreStaffAccidentalControl();
     if (scoreStaffEditing) {
       drawScoreStaffEditorCanvas();
+      updateScoreStaffMappingPreviewFromGuide();
+    }
+  });
+}
+
+const scoreStaffAccidentalInput = document.getElementById("scoreStaffAccidental");
+if (scoreStaffAccidentalInput) {
+  scoreStaffAccidentalInput.addEventListener("change", () => {
+    if (scoreStaffEditing) {
+      drawScoreStaffEditorCanvas();
+      updateScoreStaffMappingPreviewFromGuide();
     }
   });
 }

@@ -21,6 +21,7 @@ from piano.midi_audio import MidiAudio, LinuxMidiOutput, default_output_factory
 from piano.piano_module import PianoSession
 from piano.piano_renderer import render_keyboard
 from piano.piano_settings import PianoSettings
+from piano.score_model import default_score
 from main import Face, Scene, VideoMapper
 
 
@@ -288,6 +289,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             "keyboard_min_pitch": 120,
             "keyboard_max_pitch": 12,
             "left_max_pitch": 127,
+            "keyboard_semitone_offset": 99,
             "anticipation_seconds": 100,
             "keyboard_entry_zone_eighths": 99,
             "white_key_width_offset_percent": -999,
@@ -305,6 +307,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         })
         self.assertEqual(settings.keyboard_max_pitch, 120)
         self.assertEqual(settings.left_max_pitch, 120)
+        self.assertEqual(settings.keyboard_semitone_offset, 4)
         self.assertEqual(settings.anticipation_seconds, 30)
         self.assertEqual(settings.keyboard_entry_zone_eighths, 7)
         self.assertEqual(settings.white_key_width_offset_percent, -50.0)
@@ -399,6 +402,38 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             self.assertEqual(restored.get_state()["source_mode"], "score")
             self.assertEqual(restored.get_state()["source_name"], "Ejercicio 1")
 
+    def test_score_duration_keeps_trailing_rests(self):
+        session = PianoSession()
+        score = default_score("Con silencios")
+        score["tempo"] = 120
+        score["events"] = [
+            {
+                "id": score["id"] + "-n1",
+                "page": 0,
+                "start_beat": 0.0,
+                "duration_beats": 1.0,
+                "note_type": "quarter",
+                "staff": "treble",
+                "pitch": 60,
+                "velocity": 84
+            },
+            {
+                "id": score["id"] + "-r1",
+                "page": 0,
+                "start_beat": 4.0,
+                "duration_beats": 4.0,
+                "note_type": "whole_rest",
+                "staff": "treble",
+                "pitch": None,
+                "velocity": 84
+            }
+        ]
+        created = session.create_score("Con silencios")
+        score["id"] = created["id"]
+        session.update_score(score)
+        session.use_score(created["id"])
+        self.assertAlmostEqual(session.get_state()["duration"], 4.0, delta=0.001)
+
     def test_score_catalog_exposes_five_systems_default(self):
         session = PianoSession()
         catalog = session.score_catalog()
@@ -426,8 +461,77 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             note_events = [event for event in score["events"] if event.get("pitch") is not None]
             rest_events = [event for event in score["events"] if event.get("pitch") is None]
             self.assertTrue(all(event["pitch"] in (60, 64) for event in note_events))
+            self.assertTrue(all(event.get("accidental") == "natural" for event in note_events))
             self.assertGreater(len(rest_events), 0)
             self.assertTrue(all(isinstance(event.get("stem_down"), bool) for event in note_events))
+
+    def test_create_score_from_midi_prefers_flats_for_black_keys(self):
+        tempo_track = _track([
+            b"\x00\xff\x51\x03\x07\xa1\x20",
+            _vlq(960) + b"\xff\x2f\x00"
+        ])
+        notes_track = _track([
+            b"\x00\x90\x3d\x5a",
+            _vlq(480) + b"\x80\x3d\x00",
+            b"\x00\xff\x2f\x00"
+        ])
+        midi_data = b"MThd" + struct.pack(">IHHH", 6, 1, 2, 480) + tempo_track + notes_track
+        with tempfile.TemporaryDirectory() as directory:
+            source = os.path.join(directory, "black.mid")
+            with open(source, "wb") as target:
+                target.write(midi_data)
+            session = PianoSession(directory)
+            session.import_midi(source)
+            midi_reference = session.settings.midi_file
+            session.set_tracks([1])
+            score = session.create_score_from_midi(midi_reference)
+            note_events = [event for event in score["events"] if event.get("pitch") is not None]
+            self.assertEqual(len(note_events), 1)
+            self.assertEqual(note_events[0]["pitch"], 61)
+            self.assertEqual(note_events[0].get("accidental"), "flat")
+
+    def test_score_sanitize_preserves_and_defaults_accidentals(self):
+        session = PianoSession()
+        created = session.create_score("Alteraciones")
+        created["events"] = [
+            {
+                "id": created["id"] + "-black-default",
+                "page": 0,
+                "start_beat": 0,
+                "duration_beats": 1,
+                "note_type": "quarter",
+                "staff": "treble",
+                "pitch": 61,
+                "velocity": 84
+            },
+            {
+                "id": created["id"] + "-black-sharp",
+                "page": 0,
+                "start_beat": 1,
+                "duration_beats": 1,
+                "note_type": "quarter",
+                "staff": "treble",
+                "pitch": 61,
+                "accidental": "sharp",
+                "velocity": 84
+            },
+            {
+                "id": created["id"] + "-natural-invalid",
+                "page": 0,
+                "start_beat": 2,
+                "duration_beats": 1,
+                "note_type": "quarter",
+                "staff": "treble",
+                "pitch": 60,
+                "accidental": "flat",
+                "velocity": 84
+            }
+        ]
+        updated = session.update_score(created)
+        event_map = {event["id"]: event for event in updated["events"]}
+        self.assertEqual(event_map[created["id"] + "-black-default"]["accidental"], "flat")
+        self.assertEqual(event_map[created["id"] + "-black-sharp"]["accidental"], "sharp")
+        self.assertEqual(event_map[created["id"] + "-natural-invalid"]["accidental"], "natural")
 
     def test_score_clef_fields_are_persisted_and_sanitized(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -610,6 +714,38 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
                 [note.pitch for note in session._notes_for_time(0.25)],
                 [60, 64, 64]
             )
+
+    def test_keyboard_semitone_offset_compensates_mapping_and_audio(self):
+        session = PianoSession()
+        score = default_score("Offset test")
+        score["events"] = [{
+            "id": "evt-offset",
+            "page": 0,
+            "start_beat": 0.0,
+            "duration_beats": 1.0,
+            "note_type": "quarter",
+            "staff": "treble",
+            "pitch": 60,
+            "velocity": 90
+        }]
+        session.settings.update(
+            keyboard_semitone_offset=2,
+            sound_enabled=True,
+            metronome_enabled=False,
+            audio_muted=False,
+            audio_volume_percent=100.0
+        )
+        session.set_transient_score(score, keep_position=False, keep_playback=False)
+        notes = session._notes_for_time(0.1)
+        self.assertEqual([note.pitch for note in notes], [58])
+        session.engine = SimpleNamespace(
+            current_time=lambda: 0.1,
+            playing=True,
+            speed=1.0,
+            duration=1.0
+        )
+        snapshot = session._audio_snapshot()
+        self.assertEqual([note.pitch for note in snapshot if note.track != -1000], [58])
 
     def test_missing_associated_midi_is_reported_without_discarding_settings(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1238,6 +1374,71 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             self.assertTrue(play.get_json()["playing"])
             mapper.piano_session.stop()
 
+    def test_web_score_editor_playback_steps_by_smallest_subdivision(self):
+        from flask import Flask
+
+        mapper = VideoMapper.__new__(VideoMapper)
+        mapper.piano_session = PianoSession()
+        mapper.execution_mode = False
+        mapper.piano_dialog = None
+        mapper.redraw = lambda: None
+        mapper.run_on_ui_thread = lambda callback: callback()
+        app = Flask(__name__)
+        mapper.configure_web_routes(app)
+        client = app.test_client()
+
+        score = default_score("Editor Web")
+        score["tempo"] = 120
+        score["events"] = [
+            {
+                "id": score["id"] + "-rest",
+                "page": 0,
+                "start_beat": 0.0,
+                "duration_beats": 0.25,
+                "note_type": "sixteenth_rest",
+                "staff": "treble",
+                "pitch": None,
+                "velocity": 84
+            },
+            {
+                "id": score["id"] + "-note",
+                "page": 0,
+                "start_beat": 1.0,
+                "duration_beats": 1.0,
+                "note_type": "quarter",
+                "staff": "treble",
+                "pitch": 64,
+                "velocity": 84
+            }
+        ]
+
+        sync = client.post("/api/score-editor/playback", json={
+            "action": "sync",
+            "mode": "playback",
+            "score": score
+        })
+        self.assertEqual(sync.status_code, 200)
+        synced = sync.get_json()
+        self.assertEqual(synced["mode"], "playback")
+        self.assertAlmostEqual(synced["step_seconds"], 0.125, delta=0.001)
+
+        step_forward = client.post("/api/score-editor/playback", json={
+            "action": "step_forward"
+        })
+        self.assertEqual(step_forward.status_code, 200)
+        self.assertAlmostEqual(step_forward.get_json()["position"], 0.125, delta=0.01)
+        self.assertFalse(step_forward.get_json()["playing"])
+
+        step_back = client.post("/api/score-editor/playback", json={
+            "action": "step_back"
+        })
+        self.assertEqual(step_back.status_code, 200)
+        self.assertAlmostEqual(step_back.get_json()["position"], 0.0, delta=0.001)
+
+        closed = client.post("/api/score-editor/playback", json={"action": "close"})
+        self.assertEqual(closed.status_code, 200)
+        self.assertEqual(closed.get_json()["mode"], "edit")
+
     def test_web_piano_state_returns_json_when_internal_error_occurs(self):
         from flask import Flask
 
@@ -1407,6 +1608,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
                     "keyboard_min_pitch": 48,
                     "keyboard_max_pitch": 84,
                     "left_max_pitch": 60,
+                    "keyboard_semitone_offset": 2,
                     "anticipation_seconds": 4.5,
                     "anticipation_scale": 1.2,
                     "keyboard_entry_zone_eighths": 5,
@@ -1436,6 +1638,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             self.assertEqual(mapper.piano_session.settings.keyboard_min_pitch, 48)
             self.assertEqual(mapper.piano_session.settings.keyboard_max_pitch, 84)
             self.assertEqual(mapper.piano_session.settings.left_max_pitch, 60)
+            self.assertEqual(mapper.piano_session.settings.keyboard_semitone_offset, 2)
             self.assertTrue(mapper.piano_session.settings.score_note_duration_line_enabled)
             self.assertEqual(mapper.piano_session.settings.anticipation_orientation, "horizontal")
 

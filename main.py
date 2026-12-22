@@ -347,6 +347,11 @@ class VideoMapper:
         self.piano_transport_window = None
         self.piano_preview_after = None
         self.piano_delay_after_stop = False
+        self.score_editor_session = PianoSession()
+        self.score_editor_playback_mode = "edit"
+        self.score_editor_visual_until = 0.0
+        self.score_editor_force_visual = False
+        self.score_editor_step_pause_after = None
 
         self.execution_mode = False
 
@@ -3969,6 +3974,206 @@ class VideoMapper:
         self.redraw()
         return session.get_state()
 
+    def _ensure_score_editor_runtime(self):
+        if not hasattr(self, "score_editor_session") or self.score_editor_session is None:
+            self.score_editor_session = PianoSession()
+        if not hasattr(self, "score_editor_playback_mode"):
+            self.score_editor_playback_mode = "edit"
+        if not hasattr(self, "score_editor_visual_until"):
+            self.score_editor_visual_until = 0.0
+        if not hasattr(self, "score_editor_force_visual"):
+            self.score_editor_force_visual = False
+        if not hasattr(self, "score_editor_step_pause_after"):
+            self.score_editor_step_pause_after = None
+
+    def _cancel_score_editor_step_pause(self):
+        self._ensure_score_editor_runtime()
+        if self.score_editor_step_pause_after is None:
+            return
+        if hasattr(self, "root") and self.root is not None:
+            try:
+                self.root.after_cancel(self.score_editor_step_pause_after)
+            except Exception:
+                pass
+        self.score_editor_step_pause_after = None
+
+    def _schedule_score_editor_step_pause(self, delay_ms=140):
+        self._cancel_score_editor_step_pause()
+        if not hasattr(self, "root") or self.root is None:
+            self.score_editor_session.pause()
+            return
+
+        def finish():
+            self.score_editor_step_pause_after = None
+            self.score_editor_session.pause()
+            if hasattr(self, "redraw"):
+                self.redraw()
+
+        self.score_editor_step_pause_after = self.root.after(
+            max(1, int(delay_ms)),
+            finish
+        )
+
+    def _sync_score_editor_settings(self):
+        self._ensure_score_editor_runtime()
+        snapshot = self.piano_session.settings.to_dict()
+        self.score_editor_session.settings.update(**snapshot)
+
+    def _score_editor_mode_active(self):
+        self._ensure_score_editor_runtime()
+        return self.score_editor_playback_mode == "playback"
+
+    def _score_editor_visual_active(self):
+        self._ensure_score_editor_runtime()
+        if bool(getattr(self, "execution_mode", False)):
+            return False
+        if bool(self.score_editor_force_visual):
+            return True
+        if self._score_editor_mode_active() and self.score_editor_session.loaded:
+            return True
+        return (
+            self.score_editor_session.loaded
+            and time.perf_counter() < float(self.score_editor_visual_until or 0.0)
+        )
+
+    def get_score_editor_playback_state(self):
+        self._ensure_score_editor_runtime()
+        session_state = self.score_editor_session.get_state()
+        return {
+            "mode": self.score_editor_playback_mode,
+            "loaded": bool(session_state.get("loaded")),
+            "position": float(session_state.get("position", 0.0)),
+            "duration": float(session_state.get("duration", 0.0)),
+            "playing": bool(session_state.get("playing")),
+            "speed": float(session_state.get("speed", 1.0)),
+            "sound_enabled": bool(session_state.get("sound_enabled")),
+            "error": session_state.get("error", ""),
+            "step_seconds": float(self.score_editor_session.minimum_step_seconds())
+        }
+
+    def score_editor_playback_command(self, action, score_data=None, value=None, mode=None):
+        self._ensure_score_editor_runtime()
+        if mode not in (None, "edit", "playback"):
+            raise ValueError("Modo de reproducción de partitura no válido.")
+
+        if mode is not None and mode != self.score_editor_playback_mode:
+            self.score_editor_playback_mode = mode
+            if mode != "playback":
+                self._cancel_score_editor_step_pause()
+                self.score_editor_session.pause()
+                self.score_editor_visual_until = 0.0
+
+        if score_data is not None:
+            if not isinstance(score_data, dict):
+                raise ValueError("Los datos de partitura del editor no son válidos.")
+            self._sync_score_editor_settings()
+            self.score_editor_session.set_transient_score(
+                score_data,
+                keep_position=True,
+                keep_playback=True
+            )
+
+        session = self.score_editor_session
+        normalized_action = str(action or "state").strip().lower()
+        if normalized_action not in (
+            "state",
+            "sync",
+            "play",
+            "pause",
+            "stop",
+            "seek",
+            "step_forward",
+            "step_back",
+            "pulse_at",
+            "set_visual",
+            "close"
+        ):
+            raise ValueError("Comando de reproducción de partitura no válido.")
+
+        if normalized_action == "close":
+            self._cancel_score_editor_step_pause()
+            session.stop()
+            self.score_editor_playback_mode = "edit"
+            self.score_editor_visual_until = 0.0
+            self.score_editor_force_visual = False
+            if hasattr(self, "redraw"):
+                self.redraw()
+            return self.get_score_editor_playback_state()
+
+        if not session.loaded and normalized_action not in ("state", "sync"):
+            raise ValueError("No hay notas en el editor para reproducir.")
+
+        if normalized_action == "play":
+            self._cancel_score_editor_step_pause()
+            self._sync_score_editor_settings()
+            session.start(delayed=False)
+            self.score_editor_visual_until = 0.0
+        elif normalized_action == "pause":
+            self._cancel_score_editor_step_pause()
+            session.pause()
+            self.score_editor_visual_until = 0.0
+        elif normalized_action == "stop":
+            self._cancel_score_editor_step_pause()
+            session.stop()
+            self.score_editor_visual_until = 0.0
+        elif normalized_action == "seek":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("La posición del editor debe ser numérica.")
+            if not math.isfinite(value):
+                raise ValueError("La posición del editor no es válida.")
+            duration = float(session.engine.duration)
+            if not 0.0 <= float(value) <= duration:
+                raise ValueError("La posición del editor está fuera de rango.")
+            self._cancel_score_editor_step_pause()
+            session.seek(float(value))
+            self.score_editor_visual_until = 0.0
+        elif normalized_action == "step_forward":
+            self._cancel_score_editor_step_pause()
+            step_seconds = max(0.01, float(session.minimum_step_seconds()))
+            current = float(session.get_state().get("position", 0.0))
+            target = min(float(session.engine.duration), current + step_seconds)
+            session.pause()
+            session.seek(target)
+            active_pitches = session.active_pitches_at(target)
+            if active_pitches:
+                self._sync_score_editor_settings()
+                session.start(delayed=False)
+                self._schedule_score_editor_step_pause(150)
+            self.score_editor_visual_until = 0.0
+        elif normalized_action == "step_back":
+            self._cancel_score_editor_step_pause()
+            step_seconds = max(0.01, float(session.minimum_step_seconds()))
+            current = float(session.get_state().get("position", 0.0))
+            target = max(0.0, current - step_seconds)
+            session.pause()
+            session.seek(target)
+            self.score_editor_visual_until = 0.0
+        elif normalized_action == "pulse_at":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("La posición del pulso debe ser numérica.")
+            if not math.isfinite(value):
+                raise ValueError("La posición del pulso no es válida.")
+            duration = float(session.engine.duration)
+            target = max(0.0, min(duration, float(value)))
+            self._cancel_score_editor_step_pause()
+            session.pause()
+            session.seek(target)
+            active_pitches = session.active_pitches_at(target)
+            if active_pitches:
+                self._sync_score_editor_settings()
+                session.start(delayed=False)
+                self._schedule_score_editor_step_pause(180)
+            self.score_editor_visual_until = time.perf_counter() + 0.7
+        elif normalized_action == "set_visual":
+            if not isinstance(value, bool):
+                raise ValueError("El modo visual del editor debe ser booleano.")
+            self.score_editor_force_visual = bool(value)
+            if not self.score_editor_force_visual and not self._score_editor_mode_active():
+                self.score_editor_visual_until = 0.0
+        if hasattr(self, "redraw"):
+            self.redraw()
+        return self.get_score_editor_playback_state()
+
     def assign_piano_surface(self, scene, face_index, role):
         if role not in ("piano_keyboard", "piano_anticipation"):
             raise ValueError("Tipo de superficie MIDI no válido.")
@@ -4115,11 +4320,19 @@ class VideoMapper:
 
             frame_width = max(2, int(target_width or 640))
             frame_height = max(2, int(target_height or 360))
-            frame = self.piano_session.get_frame(
+            piano_playback = bool(playback)
+            session = self.piano_session
+            if (
+                face.content_source in ("piano_keyboard", "piano_anticipation")
+                and self._score_editor_visual_active()
+            ):
+                session = self.score_editor_session
+                piano_playback = True
+            frame = session.get_frame(
                 face.content_source,
                 frame_width,
                 frame_height,
-                playback=playback
+                playback=piano_playback
             )
 
         elif face.is_animated:
@@ -8495,8 +8708,12 @@ class VideoMapper:
                     self.update_piano_settings_from_web(settings_data)
                     if preview:
                         self.piano_session.set_preview_highlight_pitches(highlight_pitches)
+                        self._ensure_score_editor_runtime()
+                        self.score_editor_session.set_preview_highlight_pitches(highlight_pitches)
                     else:
                         self.piano_session.set_preview_highlight_pitches(())
+                        self._ensure_score_editor_runtime()
+                        self.score_editor_session.set_preview_highlight_pitches(())
                         self.piano_session.save_project()
 
                 self.run_on_ui_thread(apply_settings_in_ui)
@@ -8603,6 +8820,42 @@ class VideoMapper:
             try:
                 result = self.run_on_ui_thread(
                     lambda: self.piano_command(data["action"], data.get("value"))
+                )
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+            return jsonify(result)
+
+        @app.route("/api/score-editor/playback")
+        def web_score_editor_playback_state():
+            try:
+                state = self.run_on_ui_thread(self.get_score_editor_playback_state)
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+            return jsonify(state)
+
+        @app.route("/api/score-editor/playback", methods=["POST"])
+        def web_score_editor_playback_command():
+            data = request.get_json(silent=True) or {}
+            if not isinstance(data, dict):
+                return jsonify({"error": "Comando de partitura inválido."}), 400
+            action = data.get("action", "state")
+            if not isinstance(action, str):
+                return jsonify({"error": "Comando de partitura inválido."}), 400
+            mode = data.get("mode")
+            if mode is not None and not isinstance(mode, str):
+                return jsonify({"error": "Modo de partitura inválido."}), 400
+            value = data.get("value")
+            score_data = data.get("score")
+            if score_data is not None and not isinstance(score_data, dict):
+                return jsonify({"error": "La partitura del editor no es válida."}), 400
+            try:
+                result = self.run_on_ui_thread(
+                    lambda: self.score_editor_playback_command(
+                        action,
+                        score_data=score_data,
+                        value=value,
+                        mode=mode
+                    )
                 )
             except (OSError, ValueError, RuntimeError) as error:
                 return jsonify({"error": str(error)}), 400
@@ -8848,6 +9101,7 @@ class VideoMapper:
             "keyboard_min_pitch",
             "keyboard_max_pitch",
             "left_max_pitch",
+            "keyboard_semitone_offset",
             "anticipation_seconds",
             "anticipation_scale",
             "keyboard_entry_zone_eighths",
@@ -8944,6 +9198,7 @@ class VideoMapper:
             "keyboard_min_pitch",
             "keyboard_max_pitch",
             "left_max_pitch",
+            "keyboard_semitone_offset",
             "keyboard_entry_zone_eighths"
         )
         for key in int_keys:
@@ -9007,6 +9262,8 @@ class VideoMapper:
             <= merged["keyboard_max_pitch"]
         ):
             raise ValueError("left_max_pitch debe quedar dentro del rango del teclado.")
+        if not -4 <= merged["keyboard_semitone_offset"] <= 4:
+            raise ValueError("keyboard_semitone_offset debe estar entre -4 y 4.")
         if not 0.25 <= merged["anticipation_seconds"] <= 30.0:
             raise ValueError("anticipation_seconds debe estar entre 0.25 y 30.")
         if not 0.1 <= merged["anticipation_scale"] <= 5.0:
@@ -9029,6 +9286,10 @@ class VideoMapper:
         settings.update(**changes)
         if {"sound_enabled", "audio_output_name", "metronome_enabled"} & set(changes):
             self.piano_session.apply_audio_preferences()
+        if hasattr(self, "score_editor_session") and self.score_editor_session is not None:
+            self.score_editor_session.settings.update(**settings.to_dict())
+            if {"sound_enabled", "audio_output_name", "metronome_enabled"} & set(changes):
+                self.score_editor_session.apply_audio_preferences()
 
     def get_piano_settings_payload(self):
 
@@ -9289,6 +9550,13 @@ class VideoMapper:
         if not self.validate_scene_outputs():
             return False
 
+        self._ensure_score_editor_runtime()
+        self._cancel_score_editor_step_pause()
+        self.score_editor_session.stop()
+        self.score_editor_playback_mode = "edit"
+        self.score_editor_visual_until = 0.0
+        self.score_editor_force_visual = False
+
         if self.piano_session.loaded:
             try:
                 self.piano_session.start(
@@ -9368,6 +9636,11 @@ class VideoMapper:
     def stop_execution_workers(self):
         self.close_piano_controls()
         self.piano_session.stop()
+        if hasattr(self, "score_editor_session") and self.score_editor_session is not None:
+            self._cancel_score_editor_step_pause()
+            self.score_editor_session.stop()
+            self.score_editor_visual_until = 0.0
+            self.score_editor_force_visual = False
 
         for scene in self.scenes:
 
@@ -9585,7 +9858,10 @@ class VideoMapper:
                     render_height,
                     scene,
                     playback=self.execution_mode,
-                    show_screen_border=not self.execution_mode
+                    show_screen_border=(
+                        (not self.execution_mode)
+                        and (not self._score_editor_visual_active())
+                    )
                 )
 
                 if render_width != width or render_height != height:
@@ -9872,6 +10148,11 @@ class VideoMapper:
     def close_all_media(self):
         self.close_piano_controls()
         self.piano_session.stop()
+        if hasattr(self, "score_editor_session") and self.score_editor_session is not None:
+            self._cancel_score_editor_step_pause()
+            self.score_editor_session.stop()
+            self.score_editor_visual_until = 0.0
+            self.score_editor_force_visual = False
 
         for scene in self.scenes:
 
@@ -9901,6 +10182,10 @@ class VideoMapper:
         else:
 
             self.piano_session.stop()
+            if hasattr(self, "score_editor_session") and self.score_editor_session is not None:
+                self._cancel_score_editor_step_pause()
+                self.score_editor_session.stop()
+                self.score_editor_force_visual = False
             self.vision_backend.stop()
             self.root.destroy()
 
