@@ -64,6 +64,7 @@ let scoreEditorPlaybackDirty = false;
 let scoreEditorPlaybackSeekPending = null;
 let scoreEditorPlaybackSeekTimer = null;
 let scoreEditorPlaybackSeekInFlight = false;
+let scoreEditorPlaybackPostQueue = Promise.resolve();
 let scoreStaffMappingPreviewEnabled = false;
 let scoreStaffMappingPreviewInFlight = false;
 let scoreStaffMappingPreviewPending = null;
@@ -3188,9 +3189,6 @@ function syncPianoControls(data) {
     if (scoreStaffEditing) {
       drawScoreStaffEditorCanvas();
     }
-    if (isScoreEditorPlaybackMode()) {
-      scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
-    }
   }
   refreshScoreEditorPlaybackUi();
   updateScoreExecutionViewer();
@@ -3391,7 +3389,7 @@ function refreshScoreEditorPlaybackUi() {
       ? "Modo: Reproducción"
       : "Modo: Edición";
     if (modeButton.classList) {
-      modeButton.classList.toggle("btn-light", !isScoreEditorPlaybackMode());
+      modeButton.classList.toggle("btn-primary", !isScoreEditorPlaybackMode());
       modeButton.classList.toggle("btn-success", isScoreEditorPlaybackMode());
     }
   }
@@ -3421,26 +3419,34 @@ function markScoreEditorPlaybackDirty() {
 }
 
 async function scoreEditorPlaybackApi(payload) {
-  const response = await fetch("/api/score-editor/playback", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload || {})
-  });
-  const data = await readJsonBody(response);
-  if (!response.ok) {
-    throw new Error(data.error || "No se pudo actualizar reproducción de partitura.");
-  }
-  scoreEditorPlaybackState = data;
-  scoreEditorPlaybackStateSyncAtMs = Date.now();
-  refreshScoreEditorPlaybackUi();
-  return data;
+  const execute = async () => {
+    const response = await fetch("/api/score-editor/playback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {})
+    });
+    const data = await readJsonBody(response);
+    if (!response.ok) {
+      throw new Error(data.error || "No se pudo actualizar reproducción de partitura.");
+    }
+    scoreEditorPlaybackState = data;
+    scoreEditorPlaybackStateSyncAtMs = Date.now();
+    refreshScoreEditorPlaybackUi();
+    return data;
+  };
+  const request = scoreEditorPlaybackPostQueue.then(execute, execute);
+  scoreEditorPlaybackPostQueue = request.then(
+    () => null,
+    () => null
+  );
+  return request;
 }
 
 function scoreEditorCommandPayload(action, value, options = {}) {
-  const payload = {
-    action,
-    mode: scoreEditorPlaybackMode
-  };
+  const payload = { action };
+  if (options.includeMode === true) {
+    payload.mode = options.mode === "playback" ? "playback" : "edit";
+  }
   if (value !== undefined) {
     payload.value = value;
   }
@@ -3488,9 +3494,12 @@ async function setScoreEditorMode(mode, options = {}) {
   const payload = scoreEditorCommandPayload(
     "sync",
     undefined,
-    { forceScore: nextMode === "playback" || Boolean(options.forceScore) }
+    {
+      forceScore: nextMode === "playback" || Boolean(options.forceScore),
+      includeMode: true,
+      mode: nextMode
+    }
   );
-  payload.mode = nextMode;
   const data = await scoreEditorPlaybackApi(payload);
   scoreEditorPlaybackMode = data.mode === "playback" ? "playback" : "edit";
   scoreEditorPlaybackDirty = false;
@@ -4115,6 +4124,7 @@ async function editScoreById(scoreId) {
       scoreEditorPlaybackSeekTimer = null;
       scoreEditorPlaybackSeekPending = null;
       scoreEditorPlaybackSeekInFlight = false;
+      scoreEditorPlaybackPostQueue = Promise.resolve();
       scoreEditorPlaybackMode = "edit";
       scoreEditorPlaybackState = null;
       scoreEditorPlaybackStateSyncAtMs = 0;
@@ -5673,9 +5683,16 @@ async function onScoreCanvasClick(event) {
   if (!event) return;
   updateScoreMainGuideFromClientPoint(event.clientX, event.clientY, false);
   if (isScoreEditorPlaybackMode()) {
-    await seekScoreEditorPlaybackToGuide(scoreMainGuidePoint, {
-      pauseBeforeSeek: true
-    });
+    if (scoreMainGuidePoint && Number.isFinite(scoreMainGuidePoint.positionSeconds)) {
+      const positionSeconds = Math.max(0, Number(scoreMainGuidePoint.positionSeconds) || 0);
+      if (scoreEditorPlaybackState && scoreEditorPlaybackState.playing) {
+        await seekScoreEditorPlaybackToGuide(scoreMainGuidePoint, {
+          pauseBeforeSeek: true
+        });
+      } else {
+        await scoreEditorPlaybackCommand("pulse_at", positionSeconds);
+      }
+    }
     drawScoreCanvas();
     return;
   }
@@ -5702,13 +5719,6 @@ function onScoreCanvasContextMenu(event) {
 function onScoreCanvasMove(event) {
   if (!event) return;
   updateScoreMainGuideFromClientPoint(event.clientX, event.clientY, true);
-  if (!isScoreEditorPlaybackMode()) {
-    return;
-  }
-  if (!scoreEditorPlaybackState || scoreEditorPlaybackState.playing) {
-    return;
-  }
-  seekScoreEditorPlaybackToGuide(scoreMainGuidePoint);
 }
 
 function onScoreCanvasLeave(_event) {

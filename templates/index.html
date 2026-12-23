@@ -241,24 +241,24 @@
                   <label class="mb-0">Tiempo
                     <select id="pianoMetronomeSubdivision" class="form-select form-select-sm d-inline-block w-auto" onchange="pianoCommand('metronome_subdivision', this.value)"></select>
                   </label>
+                  <label class="d-inline-flex align-items-center gap-1">
+                    <input id="scoreNoteDurationLineToggleTransport" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
+                    <span>🎵🕰️</span>
+                  </label>
                 </div>
               </div>
-              
+              <!--
               <button class="btn btn-outline-light btn-sm" type="button" onclick="adjustPianoTransportEntryZone(-1)">- Zona</button>
               <button class="btn btn-outline-secondary btn-sm" type="button" onclick="resetPianoTransportEntryZone()">Reset (4/8)</button>
               <button class="btn btn-outline-light btn-sm" type="button" onclick="adjustPianoTransportEntryZone(1)">+ Zona</button>
               <span id="pianoTransportEntryZoneLabel" class="badge text-bg-secondary">Zona teclado: 4/8</span>              
-              <!--
+              
               <label class="d-inline-flex align-items-center gap-1">
                 <input id="scoreAutoPulseToggle" type="checkbox" onchange="onScoreAutoPulseToggleChange(this.checked)">
                 <span>🔄 Auto</span>
               </label>
               <span id="scoreAutoPulseStatus" class="badge text-bg-secondary" hidden>Auto 🔄 en espera</span>
-              -->
-              <label class="d-inline-flex align-items-center gap-1">
-                <input id="scoreNoteDurationLineToggleTransport" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
-                <span>🎵🕰️</span>
-              </label>
+              -->              
             </div>
             <input id="pianoPosition" type="range" min="0" max="1" step="0.01" value="0" aria-label="Posición temporal MIDI">
             <div id="pianoTime"></div>
@@ -278,11 +278,11 @@
         </div>
         <div class="modal-body">
           <div class="mb-2 d-flex gap-2">
-            <button class="btn btn-success btn-sm" onclick="createScore()">Crear partitura</button>
-            <button class="btn btn-outline-success btn-sm" onclick="openScoreFromMidiModal()">Partitura MIDI</button>
-            <button class="btn btn-outline-info btn-sm" onclick="useSelectedScore()">Usar seleccionada</button>
-            <button class="btn btn-outline-light btn-sm" onclick="editSelectedScore()">Editar seleccionada</button>
-            <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedScore()">Eliminar</button>
+            <button class="btn btn-success btn-sm" onclick="createScore()">📝➤🎼</button>
+            <button class="btn btn-outline-success btn-sm" onclick="openScoreFromMidiModal()">🔊➤🎼</button>
+            <button class="btn btn-outline-info btn-sm" onclick="useSelectedScore()">Usar</button>
+            <button class="btn btn-outline-light btn-sm" onclick="editSelectedScore()">Editar</button>
+            <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedScore()">🗑️</button>
           </div>
           <select id="scoreList" class="form-select form-select-sm" size="10"></select>
         </div>
@@ -372,7 +372,7 @@
           <div id="scoreEditorPlaybackBlock" class="score-editor-playback-block mb-2">
             <div class="score-editor-playback-title">Reproducción</div>
             <div class="d-flex flex-wrap gap-2 align-items-center">
-              <button id="scoreEditorModeToggle" class="btn btn-outline-light btn-sm" type="button" onclick="toggleScoreEditorMode()">Modo: Edición</button>
+              <button id="scoreEditorModeToggle" class="btn btn-primary btn-sm" type="button" onclick="toggleScoreEditorMode()">Modo: Edición</button>
               <div id="scoreEditorPlaybackControls" class="d-flex flex-wrap gap-2 align-items-center" hidden>
                 <button class="btn btn-success btn-sm" type="button" onclick="scoreEditorPlaybackCommand('play')" title="Play">▶️</button>
                 <button class="btn btn-secondary btn-sm" type="button" onclick="scoreEditorPlaybackCommand('pause')" title="Pausa">⏸️</button>
@@ -397,8 +397,8 @@
           <div id="scoreEditorHint" class="small text-warning mt-2">Usa ✏️ en cada pentagrama para abrir su editor individual (figura/agregar/eliminar).</div>
         </div>
         <div class="modal-footer border-secondary">
-          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
-          <button class="btn btn-success btn-sm" onclick="saveScoreEditor()">Guardar partitura</button>
+          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">❌ Cancelar</button>
+          <button class="btn btn-success btn-sm" onclick="saveScoreEditor()">💾 Guardar</button>
         </div>
       </div>
     </div>
@@ -424,11 +424,11 @@
                 <option value="sharp">Sostenido (♯)</option>
               </select>
             </label>
-            <button id="scoreStaffModeAdd" class="btn btn-warning btn-sm" onclick="setScoreStaffEditMode('add')">Agregar</button>
-            <button id="scoreStaffModeDelete" class="btn btn-outline-danger btn-sm" onclick="setScoreStaffEditMode('delete')">Eliminar</button>
-            <button id="scoreStaffModeFlip" class="btn btn-outline-info btn-sm" onclick="setScoreStaffEditMode('flip')">Flip pata</button>
-            <button id="scoreStaffMappingPreviewToggle" class="btn btn-outline-light btn-sm" onclick="toggleScoreStaffMappingPreview()">🎵👁 Ver nota en mapping</button>
-            <button class="btn btn-outline-secondary btn-sm" onclick="closeScoreStaffEditor()">Cerrar</button>
+            <button id="scoreStaffModeAdd" class="btn btn-warning btn-sm" onclick="setScoreStaffEditMode('add')">🎵➕</button>
+            <button id="scoreStaffModeDelete" class="btn btn-outline-danger btn-sm" onclick="setScoreStaffEditMode('delete')">🎵🗑️</button>
+            <button id="scoreStaffModeFlip" class="btn btn-outline-info btn-sm" onclick="setScoreStaffEditMode('flip')">🎵⤸</button>
+            <button id="scoreStaffMappingPreviewToggle" class="btn btn-outline-light btn-sm" onclick="toggleScoreStaffMappingPreview()">🎵👁</button>
+            <button class="btn btn-outline-secondary btn-sm" onclick="closeScoreStaffEditor()">➜]</button>
           </div>
           <canvas
             id="scoreStaffCanvas"
@@ -437,22 +437,22 @@
             onmousemove="onScoreStaffCanvasMove(event)"
             oncontextmenu="return onScoreStaffCanvasContextMenu(event)"
           ></canvas>
-          <div class="small text-warning mt-2">Agregar: click izquierdo. Eliminar: botón Eliminar o click derecho. Flip pata: botón Flip y click en nota. Alteración: en modo Agregar, click sobre una nota existente para aplicar Natural/Bemol/Sostenido.</div>
+          <div class="small text-warning mt-2">Agregar: click izquierdo. Eliminar: botón Eliminar o click derecho. Flip nota: botón Flip y click en nota. Alteración: en modo Agregar, click sobre una nota existente para aplicar Natural/Bemol/Sostenido.</div>
         </div>
       </div>
     </div>
   </div>
 
   <div id="menu" class="list-group">
-    <button class="list-group-item list-group-item-action" onclick="openGallery('replace')">Cambiar imagen o GIF</button>
-    <button class="list-group-item list-group-item-action" onclick="toggleFaceDepth()">Activar o desactivar profundidad</button>
-    <button class="list-group-item list-group-item-action" onclick="flipFace('x')">Invertir en X</button>
-    <button class="list-group-item list-group-item-action" onclick="flipFace('y')">Invertir en Y</button>
-    <button class="list-group-item list-group-item-action" onclick="rotateFace(5)">Rotar 5 grados a la izquierda</button>
-    <button class="list-group-item list-group-item-action" onclick="rotateFace(-5)">Rotar 5 grados a la derecha</button>
-    <button class="list-group-item list-group-item-action" onclick="rotateFace(90)">Rotar 90 grados a la izquierda</button>
-    <button class="list-group-item list-group-item-action" onclick="rotateFace(-90)">Rotar 90 grados a la derecha</button>
-    <button class="list-group-item list-group-item-action text-danger" onclick="deleteFace()">Eliminar cara</button>
+    <button class="list-group-item list-group-item-action" onclick="openGallery('replace')">Cambiar 🖼️</button>
+    <button class="list-group-item list-group-item-action" onclick="toggleFaceDepth()">3D 🧊</button>
+    <button class="list-group-item list-group-item-action" onclick="flipFace('x')">Flip 🔁</button>
+    <button class="list-group-item list-group-item-action" onclick="flipFace('y')">Flip 🔃</button>
+    <button class="list-group-item list-group-item-action" onclick="rotateFace(5)">Rotar 5° ↺</button>
+    <button class="list-group-item list-group-item-action" onclick="rotateFace(-5)">Rotar 5° ↻</button>
+    <button class="list-group-item list-group-item-action" onclick="rotateFace(90)">Rotar 90° ↺</button>
+    <button class="list-group-item list-group-item-action" onclick="rotateFace(-90)">Rotar 90° ↻</button>
+    <button class="list-group-item list-group-item-action text-danger" onclick="deleteFace()">Eliminar 🗑️</button>
   </div>
 
   <div class="modal fade" id="projectsModal" tabindex="-1" aria-hidden="true">
@@ -478,10 +478,10 @@
           </div>
         </div>
         <div class="modal-footer border-secondary">
-          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cerrar</button>
-          <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedProject()">Eliminar seleccionado</button>
-          <button class="btn btn-outline-info btn-sm" onclick="openSelectedProject()">Abrir</button>
-          <button class="btn btn-success btn-sm" onclick="createProject()">Crear nuevo</button>
+          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">➜]</button>
+          <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedProject()">🗑️</button>
+          <button class="btn btn-outline-info btn-sm" onclick="openSelectedProject()">📂➤✔️</button>
+          <button class="btn btn-success btn-sm" onclick="createProject()">📝➤📂</button>
         </div>
       </div>
     </div>
@@ -497,13 +497,13 @@
         <div class="modal-body">
           <div class="mb-2 d-flex gap-2">
             <input id="midiUploadInput" type="file" accept=".mid,.midi" hidden onchange="uploadMidiFile()">
-            <button class="btn btn-success btn-sm" onclick="document.getElementById('midiUploadInput').click()">Agregar MIDI</button>
-            <button class="btn btn-outline-info btn-sm" onclick="useSelectedMidi()">Usar seleccionado</button>
-            <button class="btn btn-outline-light btn-sm" onclick="renameSelectedMidi()">Renombrar</button>
-            <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedMidi()">Eliminar</button>
+            <button class="btn btn-success btn-sm" onclick="document.getElementById('midiUploadInput').click()">📝➤🔊</button>
+            <button class="btn btn-outline-info btn-sm" onclick="useSelectedMidi()">✔️➤🎼</button>
+            <button class="btn btn-outline-light btn-sm" onclick="renameSelectedMidi()">🏷️➤✏️</button>
+            <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedMidi()">🗑️</button>
           </div>
           <div id="midiUploadProgress" class="mb-2" hidden aria-live="polite">
-            <div id="midiUploadProgressText" class="small text-light mb-1">Subiendo archivo...</div>
+            <div id="midiUploadProgressText" class="small text-light mb-1">📤 Subiendo archivo...</div>
             <div class="progress" role="progressbar" aria-label="Progreso de carga MIDI" aria-valuemin="0" aria-valuemax="100">
               <div id="midiUploadProgressBar" class="progress-bar bg-info text-dark" style="width: 0%" aria-valuenow="0">0%</div>
             </div>
@@ -750,7 +750,7 @@
             <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#galleryAnimations" type="button">Animaciones</button></li>
           </ul>
           <div id="galleryUploadProgress" class="mt-2" hidden aria-live="polite">
-            <div id="galleryUploadProgressText" class="small text-light mb-1">Subiendo archivo...</div>
+            <div id="galleryUploadProgressText" class="small text-light mb-1">📤 Subiendo archivo...</div>
             <div class="progress" role="progressbar" aria-label="Progreso de carga de galería" aria-valuemin="0" aria-valuemax="100">
               <div id="galleryUploadProgressBar" class="progress-bar bg-info text-dark" style="width: 0%" aria-valuenow="0">0%</div>
             </div>
@@ -762,10 +762,10 @@
         </div>
         <div class="modal-footer border-secondary">
           <input id="galleryUploadInput" type="file" accept="image/*,.gif" hidden onchange="uploadGalleryItem()">
-          <button id="galleryUseButton" class="btn btn-success btn-sm" onclick="useGalleryItem()">+ Cara</button>
-          <button id="galleryUploadButton" class="btn btn-outline-info btn-sm" onclick="document.getElementById('galleryUploadInput').click()">Agregar imagen o animación</button>
-          <button id="galleryDeleteButton" class="btn btn-outline-danger btn-sm" onclick="deleteGalleryItem()">Eliminar</button>
-          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Volver</button>
+          <button id="galleryUseButton" class="btn btn-success btn-sm" onclick="useGalleryItem()">➕➤🔲</button>
+          <button id="galleryUploadButton" class="btn btn-outline-info btn-sm" onclick="document.getElementById('galleryUploadInput').click()">➕➤🖼️</button>
+          <button id="galleryDeleteButton" class="btn btn-outline-danger btn-sm" onclick="deleteGalleryItem()">🗑️</button>
+          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">➜]</button>
         </div>
       </div>
     </div>

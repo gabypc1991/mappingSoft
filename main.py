@@ -7747,6 +7747,7 @@ class VideoMapper:
             )
             temp_path = temp_file.name
             temp_file.close()
+            cleanup_warning = ""
 
             try:
                 uploaded.save(temp_path)
@@ -7772,13 +7773,40 @@ class VideoMapper:
                 }), 400
             finally:
                 if os.path.isfile(temp_path):
-                    os.remove(temp_path)
+                    try:
+                        os.remove(temp_path)
+                    except OSError as error:
+                        cleanup_warning = (
+                            "No se pudo limpiar el archivo temporal de importación MIDI: "
+                            f"{error}"
+                        )
+                        print(cleanup_warning)
 
             self.schedule_ui_refresh()
 
-            return jsonify(
-                self.get_web_state()
-            )
+            with self.web_lock:
+                items = self.piano_session.list_project_midis()
+                current = (
+                    self.piano_session.settings.midi_file
+                    if self.piano_session.source_mode == "midi"
+                    else ""
+                )
+                response = {
+                    "ok": True,
+                    "piano": self.piano_session.get_state(),
+                    "midi": {
+                        "items": [{
+                            "path": item,
+                            "name": os.path.basename(item)
+                        } for item in items],
+                        "current": current,
+                        "source_mode": self.piano_session.source_mode
+                    }
+                }
+                if cleanup_warning:
+                    response["warning"] = cleanup_warning
+
+            return jsonify(response)
 
         @app.route("/api/midi/rename", methods=["POST"])
         def web_rename_project_midi():
