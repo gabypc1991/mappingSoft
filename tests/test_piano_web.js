@@ -208,6 +208,82 @@ async function run() {
   assert.equal(context.scorePitchFromNaturalAndAccidental(60, "sharp"), 61);
   assert.equal(context.scoreDisplayPitchForEvent({ pitch: 61, accidental: "flat" }, 60), 62);
   assert.equal(context.scoreDisplayPitchForEvent({ pitch: 61, accidental: "sharp" }, 60), 60);
+  const noCollisionShift = context.scoreResolveAccidentalCollisionX({
+    noteX: 120,
+    noteY: 100,
+    rowX: 90,
+    rowY: 100,
+    noteHeadX: 130,
+    spacing: 10,
+    symbolScale: 1
+  });
+  assert.equal(noCollisionShift.noteX, 120);
+  const collisionShift = context.scoreResolveAccidentalCollisionX({
+    noteX: 92,
+    noteY: 100,
+    rowX: 90,
+    rowY: 100,
+    noteHeadX: 100,
+    spacing: 10,
+    symbolScale: 1
+  });
+  assert.ok(collisionShift.noteX > 92);
+  assert.ok(collisionShift.noteX <= 100);
+  const staggeredRows = context.scoreStaffLineAccidentalXByStep(
+    [{ step: 0 }, { step: 1 }, { step: 2 }],
+    100,
+    10,
+    1
+  );
+  const firstStaggerX = staggeredRows.get(0);
+  const secondStaggerX = staggeredRows.get(1);
+  const thirdStaggerX = staggeredRows.get(2);
+  const expectedShift = Math.max(8, 10 * 0.95) * 1.5;
+  assert.ok(Math.abs(firstStaggerX - (100 - expectedShift)) < 1e-9);
+  assert.ok(Math.abs(secondStaggerX - (100 + expectedShift)) < 1e-9);
+  assert.ok(Math.abs(thirdStaggerX - (100 - expectedShift)) < 1e-9);
+  const ruleScore = {
+    systems_per_page: 5,
+    time_signature: [4, 4],
+    upper_clef: "sol",
+    lower_clef: "fa",
+    staff_line_accidentals: [],
+    events: [
+      { id: "rule-1", page: 0, start_beat: 0, duration_beats: 1, note_type: "quarter", staff: "treble", pitch: 62, accidental: "natural" },
+      { id: "rule-2", page: 0, start_beat: 1, duration_beats: 1, note_type: "quarter", staff: "treble", pitch: 64, accidental: "natural" }
+    ]
+  };
+  const rowStep = context.scoreStepsFromPitch(64, 62);
+  const applyRule = context.scoreApplyStaffLineAccidentalRule(ruleScore, 0, "treble", rowStep, "flat");
+  assert.equal(applyRule.ok, true);
+  assert.equal(ruleScore.events[0].pitch, 61);
+  assert.equal(ruleScore.events[0].accidental, "flat");
+  assert.equal(ruleScore.staff_line_accidentals.length, 1);
+  const secondRowStep = rowStep + 1;
+  const applySecondRule = context.scoreApplyStaffLineAccidentalRule(ruleScore, 0, "treble", secondRowStep, "flat");
+  assert.equal(applySecondRule.ok, true);
+  assert.equal(ruleScore.events[0].accidental, "flat");
+  assert.equal(ruleScore.staff_line_accidentals.length, 2);
+  const preservedFirstRule = context.scoreStaffLineAccidentalRuleForStep(ruleScore, 0, "treble", rowStep);
+  assert.equal(preservedFirstRule.accidental, "flat");
+  const removeRule = context.scoreApplyStaffLineAccidentalRule(ruleScore, 0, "treble", rowStep, "natural");
+  assert.equal(removeRule.ok, true);
+  assert.equal(ruleScore.events[0].pitch, 62);
+  assert.equal(ruleScore.events[0].accidental, "natural");
+  assert.equal(ruleScore.staff_line_accidentals.length, 1);
+  const conflictScore = {
+    systems_per_page: 5,
+    time_signature: [4, 4],
+    upper_clef: "sol",
+    lower_clef: "fa",
+    staff_line_accidentals: [],
+    events: [
+      { id: "conf-1", page: 0, start_beat: 0, duration_beats: 1, note_type: "quarter", staff: "treble", pitch: 62, accidental: "natural" },
+      { id: "conf-2", page: 0, start_beat: 0, duration_beats: 1, note_type: "quarter", staff: "treble", pitch: 61, accidental: "flat" }
+    ]
+  };
+  const conflictRule = context.scoreApplyStaffLineAccidentalRule(conflictScore, 0, "treble", rowStep, "flat");
+  assert.equal(conflictRule.ok, false);
   assert.equal(context.scorePageCount({ page_count: 3, events: [] }), 3);
   assert.equal(context.scoreEventAbsoluteStartBeat(pagedScore.events[0], 80), 82);
   const pagedHighlight = context.buildScoreHighlightMap(pagedScore, typeMap, 82.25);

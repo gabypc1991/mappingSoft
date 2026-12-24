@@ -117,7 +117,10 @@ ejecución y se limpia al guardar o cerrar el panel de ajustes.
   La lectura de estado para transporte web (tiempo/slider) prioriza reloj de
   reproducción aun cuando el render visual esté bajo carga.
   En la web, este transporte está debajo del panel principal de visualización
-  (stream/partitura) como bloque desplegable (abierto por defecto).
+  (stream/partitura) como bloque desplegable (abierto por defecto). Al abrir
+  el panel web (o al abrir un proyecto desde **Proyectos**) con una fuente
+  musical activa (MIDI o partitura), el arranque intenta entrar en ejecución y
+  dejar la canción en pausa para empezar desde ese estado.
 - **Editor de partituras:** la hoja principal queda como visualización y agrega
   botones `✏️` por pentagrama (derecha/izquierda) en cada renglón para abrir un
   editor individual. Tempo, compás y claves siguen siendo globales en la ventana
@@ -159,7 +162,11 @@ ejecución y se limpia al guardar o cerrar el panel de ajustes.
   El editor individual también incluye selector de alteración
   (**Natural/Bemol/Sostenido**): al agregar, aplica la alteración en la nota
   nueva; y en modo agregar, hacer click sobre una nota existente permite editar
-  su alteración de forma rápida. La conversión MIDI→partitura mantiene
+  su alteración de forma rápida. Si hacés click en la zona antes del inicio del
+  renglón (junto a la clave), la alteración seleccionada se aplica como regla
+  de renglón para ese pentagrama/sistema (una por renglón); elegir `Natural`
+  en esa zona elimina la regla. La edición puntual sobre una nota puede
+  sobrescribir esa regla para ese evento. La conversión MIDI→partitura mantiene
   preferencia visual en bemol para teclas negras (base preparada para
   sostenidos).
   Tanto en modo reproducción de partitura como en el editor individual de

@@ -497,6 +497,13 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
     def test_score_sanitize_preserves_and_defaults_accidentals(self):
         session = PianoSession()
         created = session.create_score("Alteraciones")
+        created["staff_line_accidentals"] = [
+            {"system_index": 0, "staff": "treble", "step": 3, "accidental": "sharp"},
+            {"system_index": 0, "staff": "treble", "step": 2, "accidental": "flat"},
+            {"system_index": 1, "staff": "bass", "step": -2, "accidental": "flat"},
+            {"system_index": 1, "staff": "bass", "step": 0, "accidental": "natural"},
+            {"system_index": 0, "staff": "alto", "step": 2, "accidental": "sharp"}
+        ]
         created["events"] = [
             {
                 "id": created["id"] + "-black-default",
@@ -517,6 +524,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
                 "staff": "treble",
                 "pitch": 61,
                 "accidental": "sharp",
+                "accidental_override": True,
                 "velocity": 84
             },
             {
@@ -536,6 +544,16 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         self.assertEqual(event_map[created["id"] + "-black-default"]["accidental"], "flat")
         self.assertEqual(event_map[created["id"] + "-black-sharp"]["accidental"], "sharp")
         self.assertEqual(event_map[created["id"] + "-natural-invalid"]["accidental"], "natural")
+        self.assertNotIn("accidental_override", event_map[created["id"] + "-black-default"])
+        self.assertTrue(event_map[created["id"] + "-black-sharp"]["accidental_override"])
+        self.assertEqual(
+            updated["staff_line_accidentals"],
+            [
+                {"system_index": 0, "staff": "treble", "step": 2, "accidental": "flat"},
+                {"system_index": 0, "staff": "treble", "step": 3, "accidental": "sharp"},
+                {"system_index": 1, "staff": "bass", "step": -2, "accidental": "flat"}
+            ]
+        )
 
     def test_score_clef_fields_are_persisted_and_sanitized(self):
         with tempfile.TemporaryDirectory() as directory:

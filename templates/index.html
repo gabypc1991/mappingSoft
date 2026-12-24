@@ -63,8 +63,8 @@
         <div id="sideGroupBody-project" class="side-group-body">
           <span id="projectTag" class="badge text-bg-info w-100 text-start">Proyecto</span>
           <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openProjectsModal()"><span class="btn-emoji-stack-icon">📁</span><span class="btn-emoji-stack-text">Proyectos</span></button>
-          <button class="btn btn-warning btn-sm toolbar-btn btn-emoji-stack w-100" onclick="executeAll()"><span class="btn-emoji-stack-icon">▶️</span><span class="btn-emoji-stack-text">Iniciar</span></button>
-          <button class="btn btn-secondary btn-sm toolbar-btn btn-emoji-stack w-100" onclick="exitExecution()"><span class="btn-emoji-stack-icon">⏹️</span><span class="btn-emoji-stack-text">Detener</span></button>
+          <button class="btn btn-warning btn-sm toolbar-btn btn-emoji-stack w-100" onclick="executeAll()"><span class="btn-emoji-stack-icon">▶️</span><span class="btn-emoji-stack-text">Reproducir</span></button>
+          
         </div>
       </div>
       <div id="sideGroup-midi" class="side-group">
@@ -74,7 +74,7 @@
           aria-expanded="true"
           aria-controls="sideGroupBody-midi"
           onclick="toggleSideGroup('midi')"
-        >MIDI</button>
+        >Cancionero MIDI</button>
         <div id="sideGroupBody-midi" class="side-group-body">
           <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openMidiLibrary()"><span class="btn-emoji-stack-icon">🎶</span><span class="btn-emoji-stack-text">Biblioteca</span></button>
           <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openScoreLibrary()"><span class="btn-emoji-stack-icon">🎼</span><span class="btn-emoji-stack-text">Partituras</span></button>
@@ -100,6 +100,7 @@
             <div id="sideSubgroupBody-controlweb" class="side-subgroup-body">
               <button class="btn btn-primary btn-sm toolbar-btn btn-emoji-stack w-100" onclick="takeControl()"><span class="btn-emoji-stack-icon">🕹️</span><span class="btn-emoji-stack-text">Tomar</span></button>
               <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="releaseControl()"><span class="btn-emoji-stack-icon">✋</span><span class="btn-emoji-stack-text">Soltar</span></button>
+              <button class="btn btn-secondary btn-sm toolbar-btn btn-emoji-stack w-100" onclick="exitExecution()"><span class="btn-emoji-stack-icon">🎬</span><span class="btn-emoji-stack-text">Editar escena</span></button>
               <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openPianoSettings()"><span class="btn-emoji-stack-icon">⚙️</span><span class="btn-emoji-stack-text">Ajustes</span></button>
             </div>
           </div>
@@ -790,6 +791,6 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
-  <script src="{{ url_for('static', filename='js/app.js') }}?v=20261221-1955"></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}?v=20261224-1352"></script>
 </body>
 </html>

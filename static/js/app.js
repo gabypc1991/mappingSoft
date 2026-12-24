@@ -111,6 +111,8 @@ let bannerTimer = null;
 let webEditorStreamEnabled = true;
 let webLayoutMode = "horizontal";
 let verticalToolbarExpanded = true;
+let webStartupExecutionBootstrapDone = false;
+let webStartupExecutionBootstrapRunning = false;
 
 const LONG_PRESS_MS = 520;
 const LONG_PRESS_MOVE_THRESHOLD = 12;
@@ -1724,6 +1726,45 @@ async function executeAll() {
   setTimeout(() => { loadState().catch((error) => showBanner(error.message, "error")); }, 300);
 }
 
+async function bootstrapExecutionPausedOnWebStartup(options = {}) {
+  const force = options && options.force === true;
+  if (force) {
+    webStartupExecutionBootstrapDone = false;
+  }
+  if (webStartupExecutionBootstrapDone || webStartupExecutionBootstrapRunning) {
+    return;
+  }
+  webStartupExecutionBootstrapRunning = true;
+  try {
+    await loadState();
+    const hasProject = Boolean(state && state.project && state.project.has_project);
+    const hasPlayableSource = Boolean(state && state.piano && state.piano.loaded);
+    const hasScenes = Boolean(state && Array.isArray(state.scenes) && state.scenes.length > 0);
+    if (!hasProject || !hasPlayableSource || !hasScenes) {
+      webStartupExecutionBootstrapDone = true;
+      return;
+    }
+    if (!state.execution_mode) {
+      try {
+        await apiWithProjectGuard("/api/control/execute", { method: "POST" });
+      } catch (error) {
+        if (error && error.message === "project_required") {
+          webStartupExecutionBootstrapDone = true;
+          return;
+        }
+        webStartupExecutionBootstrapDone = true;
+        return;
+      }
+      await loadState();
+    }
+    await pianoCommand("pause");
+    await loadState();
+    webStartupExecutionBootstrapDone = true;
+  } finally {
+    webStartupExecutionBootstrapRunning = false;
+  }
+}
+
 async function exitExecution() {
   hideScoreExecutionViewerImmediately();
   await api("/api/control/exit", { method: "POST" });
@@ -1789,6 +1830,7 @@ async function openSelectedProject() {
   }
 
   await loadState();
+  await bootstrapExecutionPausedOnWebStartup({ force: true });
   if (projectsModal) {
     projectsModal.hide();
   }
@@ -2816,7 +2858,7 @@ initializeWebLayoutMode();
 setInterval(() => {
   loadState().catch((error) => showBanner("Error actualizando estado: " + error.message, "error"));
 }, 1500);
-loadState().catch((error) => showBanner(error.message, "error"));
+bootstrapExecutionPausedOnWebStartup().catch((error) => showBanner(error.message, "error"));
 
 function pianoTime(seconds) {
   const ticks = Math.max(0, Math.round(seconds * 100));
@@ -4419,6 +4461,119 @@ function scoreEventAbsoluteStartBeat(event, beatsPerPage) {
   return page * span + start;
 }
 
+function scoreEventSystemIndex(score, event) {
+  const beatsPerSystem = Math.max(0.001, scoreBeatsPerSystem(score));
+  const startBeat = scoreEventAbsoluteStartBeat(event, scoreStorageBeatsPerPage(score));
+  return Math.max(0, Math.floor(startBeat / beatsPerSystem));
+}
+
+function drawScoreStaffLineAccidentalSymbol(context, options = {}) {
+  const accidental = normalizeScoreAccidental(options.accidental, "");
+  const symbolKey = scoreSymbolKeyForAccidental(accidental);
+  if (!symbolKey) {
+    return false;
+  }
+  const x = Number(options.x);
+  const y = Number(options.y);
+  const spacing = Math.max(6, Number(options.spacing) || 16);
+  const symbolScale = Math.max(0.5, Number(options.symbolScale) || 1);
+  const tintColor = safeColor(options.tintColor, "#153f63");
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return false;
+  }
+  const fallbackSymbol = accidental === "flat" ? "♭" : "♯";
+  const targetHeight = Math.max(14, spacing * 2.45 * symbolScale);
+  return drawScoreSymbol(
+    context,
+    symbolKey,
+    x,
+    y,
+    targetHeight,
+    () => {
+      context.save();
+      context.fillStyle = tintColor;
+      context.font = `${Math.max(14, spacing * 1.6 * symbolScale)}px "Georgia", "Times New Roman", serif`;
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText(fallbackSymbol, x, y);
+      context.restore();
+    },
+    {
+      tintColor,
+      anchorXRatio: accidental === "flat" ? 0.62 : 0.5,
+      anchorYRatio: accidental === "flat" ? 0.56 : 0.5
+    }
+  );
+}
+
+function scoreStaffLineAccidentalStaggerOffset(step, spacing, symbolScale = 1) {
+  const safeStep = Math.trunc(Number(step) || 0);
+  const safeScale = Math.max(0.5, Number(symbolScale) || 1);
+  const symbolWidth = Math.max(8, Number(spacing) * 0.95 * safeScale);
+  const shift = symbolWidth * 1.5;
+  const isOdd = Math.abs(safeStep) % 2 === 1;
+  return isOdd ? shift : -shift;
+}
+
+function scoreStaffLineAccidentalXByStep(rules, baseX, spacing, symbolScale = 1) {
+  const source = Array.isArray(rules) ? rules.slice() : [];
+  const map = new Map();
+  source.forEach((rule) => {
+    const step = Math.trunc(Number(rule && rule.step) || 0);
+    map.set(
+      step,
+      Number(baseX) + scoreStaffLineAccidentalStaggerOffset(step, spacing, symbolScale)
+    );
+  });
+  return map;
+}
+
+function scoreResolveAccidentalCollisionX(options = {}) {
+  const noteX = Number(options.noteX);
+  const noteY = Number(options.noteY);
+  const rowX = Number(options.rowX);
+  const rowY = Number(options.rowY);
+  const noteHeadX = Number(options.noteHeadX);
+  const spacing = Math.max(1, Number(options.spacing) || 1);
+  const symbolScale = Math.max(0.5, Number(options.symbolScale) || 1);
+  if (
+    !Number.isFinite(noteX)
+    || !Number.isFinite(noteY)
+    || !Number.isFinite(rowX)
+    || !Number.isFinite(rowY)
+    || !Number.isFinite(noteHeadX)
+  ) {
+    return {
+      noteX,
+      moved: false
+    };
+  }
+  const verticalTolerance = Math.max(2, spacing * 0.44 * symbolScale);
+  if (Math.abs(noteY - rowY) > verticalTolerance) {
+    return {
+      noteX,
+      moved: false
+    };
+  }
+  const minimumGap = Math.max(2.5, spacing * 0.42 * symbolScale);
+  const currentGap = noteX - rowX;
+  if (currentGap >= minimumGap) {
+    return {
+      noteX,
+      moved: false
+    };
+  }
+  const headClearance = Math.max(1.8, spacing * 0.22 * symbolScale);
+  const maxNoteX = noteHeadX - headClearance;
+  const availableShift = Math.max(0, maxNoteX - noteX);
+  const requiredShift = minimumGap - currentGap;
+  const appliedShift = Math.min(requiredShift, availableShift);
+  return {
+    noteX: noteX + appliedShift,
+    moved: appliedShift > 0
+  };
+}
+
 function scoreStoredPositionFromAbsoluteBeat(score, absoluteBeat) {
   const beatsPerPage = Math.max(0.001, scoreStorageBeatsPerPage(score));
   const safeBeat = Math.max(0, Number(absoluteBeat) || 0);
@@ -4830,6 +4985,221 @@ function scoreDisplayPitchForEvent(event, fallbackPitch = 60) {
   return Math.trunc(Math.max(0, Math.min(127, displayPitch)));
 }
 
+function scoreStaffAnchorPitch(score, staff) {
+  const safeStaff = staff === "bass" ? "bass" : "treble";
+  const upperClef = String((score && score.upper_clef) || "sol").trim().toLowerCase();
+  const lowerClef = String((score && score.lower_clef) || "fa").trim().toLowerCase();
+  if (safeStaff === "bass") {
+    if (lowerClef === "sol") return 64;
+    if (lowerClef === "do") return 60;
+    return 43;
+  }
+  if (upperClef === "fa") return 43;
+  if (upperClef === "do") return 60;
+  return 64;
+}
+
+function scoreStaffLineAccidentalRules(score = scoreEditing) {
+  if (!score || typeof score !== "object") {
+    return [];
+  }
+  const source = Array.isArray(score.staff_line_accidentals)
+    ? score.staff_line_accidentals
+    : [];
+  const merged = new Map();
+  source.forEach((item) => {
+    if (!item || typeof item !== "object") {
+      return;
+    }
+    const staff = item.staff === "bass" ? "bass" : "treble";
+    const accidental = normalizeScoreAccidental(item.accidental, "");
+    if (accidental !== "flat" && accidental !== "sharp") {
+      return;
+    }
+    const systemIndex = Math.max(0, Math.trunc(Number(item.system_index) || 0));
+    const step = Math.trunc(Number(item.step) || 0);
+    merged.set(
+      `${systemIndex}:${staff}:${step}`,
+      {
+        system_index: systemIndex,
+        staff,
+        step,
+        accidental
+      }
+    );
+  });
+  const normalized = Array.from(merged.values()).sort((a, b) => {
+    if (a.system_index !== b.system_index) {
+      return a.system_index - b.system_index;
+    }
+    if (a.staff !== b.staff) {
+      return a.staff.localeCompare(b.staff);
+    }
+    return a.step - b.step;
+  });
+  score.staff_line_accidentals = normalized;
+  return normalized;
+}
+
+function scoreStaffLineAccidentalRulesForSystem(score, systemGlobalIndex, staff) {
+  const safeStaff = staff === "bass" ? "bass" : "treble";
+  const targetSystem = Math.max(0, Math.trunc(Number(systemGlobalIndex) || 0));
+  return scoreStaffLineAccidentalRules(score).filter((rule) => (
+    Number(rule.system_index) === targetSystem
+    && String(rule.staff) === safeStaff
+  ));
+}
+
+function scoreStaffLineAccidentalRuleForStep(score, systemGlobalIndex, staff, step) {
+  const targetStep = Math.trunc(Number(step) || 0);
+  return scoreStaffLineAccidentalRulesForSystem(score, systemGlobalIndex, staff).find(
+    (rule) => Number(rule.step) === targetStep
+  ) || null;
+}
+
+function scoreApplyStaffLineAccidentalRule(score, systemGlobalIndex, staff, step, accidental) {
+  if (!score || typeof score !== "object" || !Array.isArray(score.events)) {
+    return { ok: false, error: "No hay partitura activa." };
+  }
+  const safeStaff = staff === "bass" ? "bass" : "treble";
+  const safeSystemIndex = Math.max(0, Math.trunc(Number(systemGlobalIndex) || 0));
+  const safeStep = Math.trunc(Number(step) || 0);
+  const targetAccidental = normalizeScoreAccidental(accidental, "natural");
+  const previousRule = scoreStaffLineAccidentalRuleForStep(
+    score,
+    safeSystemIndex,
+    safeStaff,
+    safeStep
+  );
+  const nextRule = targetAccidental === "natural"
+    ? null
+    : {
+      system_index: safeSystemIndex,
+      staff: safeStaff,
+      step: safeStep,
+      accidental: targetAccidental
+    };
+  const rulesUnchanged = (
+    previousRule
+    && nextRule
+    && previousRule.step === nextRule.step
+    && previousRule.accidental === nextRule.accidental
+  );
+  const beatsInSystem = Math.max(0.001, scoreBeatsPerSystem(score));
+  const beatsPerPage = scoreStorageBeatsPerPage(score);
+  const anchorPitch = scoreStaffAnchorPitch(score, safeStaff);
+  const typeMap = scoreTypeMap();
+  const updates = new Map();
+
+  function collectRuleUpdates(rule, accidentalValue) {
+    if (!rule) {
+      return { ok: true };
+    }
+    const normalizedAccidental = normalizeScoreAccidental(accidentalValue, "natural");
+    const naturalPitch = scoreNaturalPitch(anchorPitch, Number(rule.step) || 0);
+    const targetPitch = scorePitchFromNaturalAndAccidental(
+      naturalPitch,
+      normalizedAccidental
+    );
+    if (!Number.isInteger(targetPitch)) {
+      return { ok: false, error: "La alteración no aplica al renglón seleccionado." };
+    }
+    score.events.forEach((event, index) => {
+      const noteType = typeMap[event && event.note_type] || { is_rest: false };
+      if (noteType.is_rest || event.accidental_override === true) {
+        return;
+      }
+      if (scoreEventStaff(event) !== safeStaff) {
+        return;
+      }
+      const startBeat = scoreEventAbsoluteStartBeat(event, beatsPerPage);
+      const currentSystem = Math.floor(startBeat / beatsInSystem);
+      if (currentSystem !== safeSystemIndex) {
+        return;
+      }
+      const displayPitch = scoreDisplayPitchForEvent(event, anchorPitch);
+      const displayStep = scoreStepsFromPitch(anchorPitch, displayPitch);
+      if (displayStep !== Number(rule.step)) {
+        return;
+      }
+      updates.set(index, {
+        pitch: targetPitch,
+        accidental: normalizedAccidental
+      });
+    });
+    return { ok: true };
+  }
+
+  if (previousRule && !rulesUnchanged) {
+    const removed = collectRuleUpdates(previousRule, "natural");
+    if (!removed.ok) {
+      return removed;
+    }
+  }
+  if (nextRule) {
+    const applied = collectRuleUpdates(nextRule, nextRule.accidental);
+    if (!applied.ok) {
+      return applied;
+    }
+  }
+
+  const pitchesByStart = new Map();
+  for (let index = 0; index < score.events.length; index += 1) {
+    const event = score.events[index];
+    const noteType = typeMap[event && event.note_type] || { is_rest: false };
+    if (noteType.is_rest || scoreEventStaff(event) !== safeStaff) {
+      continue;
+    }
+    const startBeat = scoreEventAbsoluteStartBeat(event, beatsPerPage);
+    const currentSystem = Math.floor(startBeat / beatsInSystem);
+    if (currentSystem !== safeSystemIndex) {
+      continue;
+    }
+    const targetPitch = updates.has(index)
+      ? Number(updates.get(index).pitch)
+      : Number(event.pitch);
+    if (!Number.isInteger(targetPitch)) {
+      continue;
+    }
+    const key = Number(startBeat.toFixed(4));
+    const bucket = pitchesByStart.get(key) || new Set();
+    if (bucket.has(targetPitch)) {
+      return { ok: false, error: "La alteración del renglón superpone notas en el mismo tiempo." };
+    }
+    bucket.add(targetPitch);
+    pitchesByStart.set(key, bucket);
+  }
+
+  updates.forEach((change, index) => {
+    const event = score.events[index];
+    if (!event) {
+      return;
+    }
+    event.pitch = change.pitch;
+    event.accidental = change.accidental;
+    delete event.accidental_override;
+  });
+
+  const rules = scoreStaffLineAccidentalRules(score).filter((rule) => !(
+    Number(rule.system_index) === safeSystemIndex
+    && String(rule.staff) === safeStaff
+    && Number(rule.step) === safeStep
+  ));
+  if (nextRule) {
+    rules.push(nextRule);
+  }
+  score.staff_line_accidentals = rules.sort((a, b) => {
+    if (a.system_index !== b.system_index) {
+      return a.system_index - b.system_index;
+    }
+    if (a.staff !== b.staff) {
+      return a.staff.localeCompare(b.staff);
+    }
+    return a.step - b.step;
+  });
+  return { ok: true, changed: updates.size };
+}
+
 function scoreStepsFromPitch(basePitch, pitch) {
   const naturals = [];
   for (let value = 0; value < 128; value += 1) {
@@ -4870,10 +5240,14 @@ function scoreTotalSystemCount(score, beatsInSystem, beatsPerPage, events) {
     const systemIndex = Math.floor(absoluteEndBeat / Math.max(0.001, beatsInSystem));
     maxSystemIndex = Math.max(maxSystemIndex, systemIndex);
   });
+  scoreStaffLineAccidentalRules(score).forEach((rule) => {
+    const systemIndex = Math.max(0, Math.trunc(Number(rule.system_index) || 0));
+    maxSystemIndex = Math.max(maxSystemIndex, systemIndex);
+  });
   return Math.max(1, scoreStorageSystemsPerPage(score), maxSystemIndex + 1);
 }
 
-function scoreSystemNoteRanges(drawEvents, totalSystems, beatsInSystem, beatsPerPage, typeMap, anchors) {
+function scoreSystemNoteRanges(score, drawEvents, totalSystems, beatsInSystem, beatsPerPage, typeMap, anchors) {
   const ranges = Array.from({ length: Math.max(1, totalSystems) }, () => ({
     trebleMinStep: 0,
     trebleMaxStep: 8,
@@ -4905,6 +5279,20 @@ function scoreSystemNoteRanges(drawEvents, totalSystems, beatsInSystem, beatsPer
       return;
     }
     const step = scoreStepsFromPitch(anchors.upper, displayPitch);
+    ranges[systemIndex].trebleMinStep = Math.min(ranges[systemIndex].trebleMinStep, step);
+    ranges[systemIndex].trebleMaxStep = Math.max(ranges[systemIndex].trebleMaxStep, step);
+  });
+  scoreStaffLineAccidentalRules(score).forEach((rule) => {
+    const systemIndex = Math.max(0, Math.trunc(Number(rule.system_index) || 0));
+    if (systemIndex < 0 || systemIndex >= ranges.length) {
+      return;
+    }
+    const step = Math.trunc(Number(rule.step) || 0);
+    if (String(rule.staff) === "bass") {
+      ranges[systemIndex].bassMinStep = Math.min(ranges[systemIndex].bassMinStep, step);
+      ranges[systemIndex].bassMaxStep = Math.max(ranges[systemIndex].bassMaxStep, step);
+      return;
+    }
     ranges[systemIndex].trebleMinStep = Math.min(ranges[systemIndex].trebleMinStep, step);
     ranges[systemIndex].trebleMaxStep = Math.max(ranges[systemIndex].trebleMaxStep, step);
   });
@@ -4980,6 +5368,7 @@ function buildScorePageLayout(score, width, height, includeHeader, options = {})
   const totalSystems = scoreTotalSystemCount(score, beatsInSystem, beatsPerPage, drawEvents);
   const typeMap = options.typeMap || scoreTypeMap();
   const systemRanges = scoreSystemNoteRanges(
+    score,
     drawEvents,
     totalSystems,
     beatsInSystem,
@@ -5141,6 +5530,43 @@ function drawScorePage(context, score, page, options = {}) {
       meta.lowerClef,
       symbolScale
     );
+    const accidentalSymbolX = beatStartX - Math.max(10, spacing * 1.15 * symbolScale);
+    const trebleRules = scoreStaffLineAccidentalRulesForSystem(score, systemGlobalIndex, "treble");
+    const trebleAccidentalXByStep = scoreStaffLineAccidentalXByStep(
+      trebleRules,
+      accidentalSymbolX,
+      spacing,
+      symbolScale
+    );
+    trebleRules.forEach((trebleRule) => {
+      const step = Math.trunc(Number(trebleRule.step) || 0);
+      drawScoreStaffLineAccidentalSymbol(context, {
+        accidental: trebleRule.accidental,
+        x: Number(trebleAccidentalXByStep.get(step) || accidentalSymbolX),
+        y: trebleBottom - step * (spacing / 2),
+        spacing,
+        symbolScale,
+        tintColor: "#2b6cb0"
+      });
+    });
+    const bassRules = scoreStaffLineAccidentalRulesForSystem(score, systemGlobalIndex, "bass");
+    const bassAccidentalXByStep = scoreStaffLineAccidentalXByStep(
+      bassRules,
+      accidentalSymbolX,
+      spacing,
+      symbolScale
+    );
+    bassRules.forEach((bassRule) => {
+      const step = Math.trunc(Number(bassRule.step) || 0);
+      drawScoreStaffLineAccidentalSymbol(context, {
+        accidental: bassRule.accidental,
+        x: Number(bassAccidentalXByStep.get(step) || accidentalSymbolX),
+        y: bassBottom - step * (spacing / 2),
+        spacing,
+        symbolScale,
+        tintColor: "#2b6cb0"
+      });
+    });
 
     const totalBeats = Math.max(1, Math.round(beatsInSystem));
     for (let beat = 0; beat <= totalBeats; beat += 1) {
@@ -5169,6 +5595,9 @@ function drawScorePage(context, score, page, options = {}) {
       bassBottom,
       divider,
       staffLineLeft,
+      accidentalSymbolX,
+      trebleAccidentalXByStep,
+      bassAccidentalXByStep,
       beatsInSystem,
       upperAnchorPitch: meta.upperInfo.anchorPitch,
       lowerAnchorPitch: meta.lowerInfo.anchorPitch,
@@ -5359,10 +5788,42 @@ function drawScorePage(context, score, page, options = {}) {
     if (accidental !== "natural") {
       const accidentalSymbolKey = scoreSymbolKeyForAccidental(accidental);
       if (accidentalSymbolKey) {
+        let accidentalX = x - Math.max(8, geometry.spacing * 1.1 * symbolScale);
+        const eventStaff = event.staff === "bass" ? "bass" : "treble";
+        const staffLineRule = scoreStaffLineAccidentalRuleForStep(
+          score,
+          systemIndex,
+          eventStaff,
+          stepFromBottom
+        );
+        if (staffLineRule) {
+          const rowXByStep = eventStaff === "bass"
+            ? geometry.bassAccidentalXByStep
+            : geometry.trebleAccidentalXByStep;
+          const rowX = (
+            rowXByStep instanceof Map
+            && rowXByStep.has(Math.trunc(Number(staffLineRule.step) || 0))
+          )
+            ? Number(rowXByStep.get(Math.trunc(Number(staffLineRule.step) || 0)))
+            : Number(geometry.accidentalSymbolX);
+          const ruleY = eventStaff === "bass"
+            ? geometry.bassBottom - Number(staffLineRule.step || 0) * (geometry.spacing / 2)
+            : geometry.trebleBottom - Number(staffLineRule.step || 0) * (geometry.spacing / 2);
+          const resolved = scoreResolveAccidentalCollisionX({
+            noteX: accidentalX,
+            noteY: y,
+            rowX,
+            rowY: ruleY,
+            noteHeadX: x,
+            spacing: geometry.spacing,
+            symbolScale
+          });
+          accidentalX = resolved.noteX;
+        }
         drawScoreSymbol(
           context,
           accidentalSymbolKey,
-          x - Math.max(8, geometry.spacing * 1.1 * symbolScale),
+          accidentalX,
           y,
           Math.max(16, geometry.spacing * 2.8 * symbolScale),
           () => {
@@ -5371,7 +5832,7 @@ function drawScorePage(context, score, page, options = {}) {
             context.font = `bold ${Math.max(14, geometry.spacing * 2.2 * symbolScale)}px Segoe UI`;
             context.textAlign = "center";
             context.textBaseline = "middle";
-            context.fillText(accidental === "flat" ? "♭" : "♯", x - Math.max(8, geometry.spacing), y);
+            context.fillText(accidental === "flat" ? "♭" : "♯", accidentalX, y);
             context.restore();
           },
           {
@@ -5915,7 +6376,7 @@ function scoreStaffPreviewPitchFromGuide() {
   }
   const noteType = String((document.getElementById("scoreStaffNoteType") || {}).value || "quarter");
   const noteInfo = scoreTypeMap()[noteType] || { is_rest: false };
-  if (noteInfo.is_rest || scoreStaffGuidePoint.isRest) {
+  if (scoreStaffGuidePoint.inAccidentalZone || noteInfo.is_rest || scoreStaffGuidePoint.isRest) {
     return [];
   }
   const naturalPitch = scoreNaturalPitch(
@@ -6005,6 +6466,44 @@ function scoreHasOverlappingEventAtPosition(systemGlobalIndex, staff, absoluteBe
   });
 }
 
+function applyScoreStaffLineAccidentalFromGuide() {
+  if (
+    !scoreEditing
+    || !scoreStaffEditing
+    || !scoreStaffGeometry
+    || !scoreStaffGuidePoint
+    || !scoreStaffGuidePoint.inAccidentalZone
+  ) {
+    return false;
+  }
+  const accidental = scoreStaffSelectedAccidental();
+  const result = scoreApplyStaffLineAccidentalRule(
+    scoreEditing,
+    scoreStaffEditing.systemGlobalIndex,
+    scoreStaffEditing.staff,
+    scoreStaffGuidePoint.step,
+    accidental
+  );
+  if (!result.ok) {
+    showBanner(result.error || "No se pudo aplicar la alteración de renglón.", "warning");
+    return true;
+  }
+  markScoreEditorPlaybackDirty();
+  updateScoreStaffMappingPreviewFromGuide();
+  drawScoreStaffEditorCanvas();
+  drawScoreCanvas();
+  if (isScoreEditorPlaybackMode() || scoreStaffEditing) {
+    scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
+  }
+  showBanner(
+    accidental === "natural"
+      ? "Se quitó la alteración de renglón."
+      : "Alteración aplicada al renglón.",
+    "success"
+  );
+  return true;
+}
+
 function openScoreStaffEditor(systemGlobalIndex, staff) {
   if (!scoreEditing || isScoreEditorPlaybackMode()) {
     return;
@@ -6074,7 +6573,14 @@ function scoreStaffSnapGuidePoint(rawX, rawY) {
   if (!scoreStaffGeometry) {
     return null;
   }
-  const clampedX = Math.max(scoreStaffGeometry.xLeft, Math.min(scoreStaffGeometry.xRight, Number(rawX) || scoreStaffGeometry.xLeft));
+  const numericRawX = Number(rawX);
+  const fallbackX = Number.isFinite(numericRawX) ? numericRawX : scoreStaffGeometry.xLeft;
+  const zoneLeft = Number(scoreStaffGeometry.accidentalZoneLeft ?? scoreStaffGeometry.xLeft);
+  const zoneRight = Number(scoreStaffGeometry.accidentalZoneRight ?? scoreStaffGeometry.xLeft);
+  const inAccidentalZone = fallbackX >= zoneLeft && fallbackX <= zoneRight;
+  const clampedX = inAccidentalZone
+    ? Math.max(zoneLeft, Math.min(zoneRight, fallbackX))
+    : Math.max(scoreStaffGeometry.xLeft, Math.min(scoreStaffGeometry.xRight, fallbackX));
   const topY = scoreStaffGuideTopY();
   const bottomY = scoreStaffGuideBottomY();
   const clampedY = Math.max(topY, Math.min(bottomY, Number(rawY) || (scoreStaffGeometry.staffBottom - 2 * scoreStaffGeometry.spacing)));
@@ -6090,12 +6596,14 @@ function scoreStaffSnapGuidePoint(rawX, rawY) {
   const rawBeat = ratio * scoreStaffGeometry.beatsInSystem;
   const snap = scoreSnapStepBeatsForEditor(scoreEditing, noteType, scoreTypeMap());
   const snapped = Math.max(0, Math.round(rawBeat / snap) * snap);
-  const snappedX = scoreStaffGeometry.xLeft
-    + (snapped / Math.max(0.001, scoreStaffGeometry.beatsInSystem))
-    * (scoreStaffGeometry.xRight - scoreStaffGeometry.xLeft);
+  const snappedX = inAccidentalZone
+    ? Number(scoreStaffGeometry.accidentalSlotX || ((zoneLeft + zoneRight) / 2))
+    : scoreStaffGeometry.xLeft
+      + (snapped / Math.max(0.001, scoreStaffGeometry.beatsInSystem))
+      * (scoreStaffGeometry.xRight - scoreStaffGeometry.xLeft);
   let snappedY = scoreStaffGeometry.staffBottom - (2 * scoreStaffGeometry.spacing);
   let steps = 4;
-  if (!noteInfo.is_rest) {
+  if (!noteInfo.is_rest || inAccidentalZone) {
     steps = Math.round((scoreStaffGeometry.staffBottom - clampedY) / (scoreStaffGeometry.spacing / 2));
     snappedY = scoreStaffGeometry.staffBottom - steps * (scoreStaffGeometry.spacing / 2);
   }
@@ -6105,7 +6613,8 @@ function scoreStaffSnapGuidePoint(rawX, rawY) {
     rawX: clampedX,
     rawY: clampedY,
     step: steps,
-    isRest: Boolean(noteInfo.is_rest)
+    isRest: Boolean(noteInfo.is_rest),
+    inAccidentalZone
   };
 }
 
@@ -6153,7 +6662,10 @@ function drawScoreStaffGuide(context) {
   context.lineTo(scoreStaffGuidePoint.x, scoreStaffGuideBottomY());
   context.stroke();
   context.beginPath();
-  context.moveTo(scoreStaffGeometry.xLeft, scoreStaffGuidePoint.y);
+  const horizontalLeft = scoreStaffGuidePoint.inAccidentalZone
+    ? Number(scoreStaffGeometry.accidentalZoneLeft ?? scoreStaffGeometry.xLeft)
+    : scoreStaffGeometry.xLeft;
+  context.moveTo(horizontalLeft, scoreStaffGuidePoint.y);
   context.lineTo(scoreStaffGeometry.xRight, scoreStaffGuidePoint.y);
   context.stroke();
   context.setLineDash([]);
@@ -6192,10 +6704,13 @@ function drawScoreStaffEditorCanvas() {
 
   const beatsInSystem = Math.max(1, scoreBeatsPerSystem(scoreEditing));
   const staff = scoreStaffEditing.staff === "bass" ? "bass" : "treble";
-  const anchorPitch = staff === "bass"
-    ? clefInfo(scoreEditing.lower_clef, "fa").anchorPitch
-    : clefInfo(scoreEditing.upper_clef, "sol").anchorPitch;
+  const anchorPitch = scoreStaffAnchorPitch(scoreEditing, staff);
   const events = scoreEventsForStaffSystem(scoreStaffEditing.systemGlobalIndex, staff);
+  const staffLineRules = scoreStaffLineAccidentalRulesForSystem(
+    scoreEditing,
+    scoreStaffEditing.systemGlobalIndex,
+    staff
+  );
   let minStep = 0;
   let maxStep = 8;
   events.forEach(({ event }) => {
@@ -6210,6 +6725,11 @@ function drawScoreStaffEditorCanvas() {
     minStep = Math.min(minStep, step);
     maxStep = Math.max(maxStep, step);
   });
+  staffLineRules.forEach((staffLineRule) => {
+    const ruleStep = Math.trunc(Number(staffLineRule.step) || 0);
+    minStep = Math.min(minStep, ruleStep);
+    maxStep = Math.max(maxStep, ruleStep);
+  });
   const topReserve = Math.max(0, maxStep - 8) / 2 + 0.7;
   const bottomReserve = Math.max(0, -minStep) / 2 + 0.7;
   const totalUnits = Math.max(8, topReserve + 4 + bottomReserve);
@@ -6217,6 +6737,9 @@ function drawScoreStaffEditorCanvas() {
   const staffLineLeft = Math.max(34, Math.round(width * 0.06));
   const clefSlotWidth = Math.max(28, Math.min(42, Math.round((xRight - staffLineLeft) * 0.11)));
   const xLeft = Math.max(staffLineLeft + 18, Math.min(xRight - 100, staffLineLeft + clefSlotWidth));
+  const accidentalZoneLeft = staffLineLeft;
+  const accidentalZoneRight = Math.max(accidentalZoneLeft + 6, xLeft - Math.max(6, clefSlotWidth * 0.2));
+  const accidentalSlotX = accidentalZoneRight - Math.max(6, clefSlotWidth * 0.18);
   const availableHeight = Math.max(80, height - 46);
   const spacing = Math.max(2, Math.min(18, availableHeight / totalUnits));
   const usedHeight = totalUnits * spacing;
@@ -6244,6 +6767,23 @@ function drawScoreStaffEditorCanvas() {
     staff === "bass" ? normalizeClef(scoreEditing.lower_clef, "fa") : normalizeClef(scoreEditing.upper_clef, "sol"),
     scoreSymbolSizeScaleFactor()
   );
+  const staffLineAccidentalXByStep = scoreStaffLineAccidentalXByStep(
+    staffLineRules,
+    accidentalSlotX,
+    spacing,
+    scoreSymbolSizeScaleFactor()
+  );
+  staffLineRules.forEach((staffLineRule) => {
+    const step = Math.trunc(Number(staffLineRule.step) || 0);
+    drawScoreStaffLineAccidentalSymbol(context, {
+      accidental: staffLineRule.accidental,
+      x: Number(staffLineAccidentalXByStep.get(step) || accidentalSlotX),
+      y: staffBottom - step * (spacing / 2),
+      spacing,
+      symbolScale: scoreSymbolSizeScaleFactor(),
+      tintColor: "#2b6cb0"
+    });
+  });
 
   const beatsPerMeasure = Math.max(1, beatsPerMeasureFromSignature(scoreEditing.time_signature));
   const totalBeats = Math.max(1, Math.round(beatsInSystem));
@@ -6388,10 +6928,34 @@ function drawScoreStaffEditorCanvas() {
     if (accidental !== "natural") {
       const accidentalSymbolKey = scoreSymbolKeyForAccidental(accidental);
       if (accidentalSymbolKey) {
+        let accidentalX = x - Math.max(8, spacing * 1.1);
+        const rowRule = scoreStaffLineAccidentalRuleForStep(
+          scoreEditing,
+          scoreStaffEditing.systemGlobalIndex,
+          staff,
+          stepFromBottom
+        );
+        if (rowRule) {
+          const ruleStep = Math.trunc(Number(rowRule.step) || 0);
+          const rowX = staffLineAccidentalXByStep.has(ruleStep)
+            ? Number(staffLineAccidentalXByStep.get(ruleStep))
+            : accidentalSlotX;
+          const ruleY = staffBottom - Number(rowRule.step || 0) * (spacing / 2);
+          const resolved = scoreResolveAccidentalCollisionX({
+            noteX: accidentalX,
+            noteY: y,
+            rowX,
+            rowY: ruleY,
+            noteHeadX: x,
+            spacing,
+            symbolScale: scoreSymbolSizeScaleFactor()
+          });
+          accidentalX = resolved.noteX;
+        }
         drawScoreSymbol(
           context,
           accidentalSymbolKey,
-          x - Math.max(8, spacing * 1.1),
+          accidentalX,
           y,
           Math.max(16, spacing * 2.8),
           () => {
@@ -6400,7 +6964,7 @@ function drawScoreStaffEditorCanvas() {
             context.font = `bold ${Math.max(14, spacing * 2.2)}px Segoe UI`;
             context.textAlign = "center";
             context.textBaseline = "middle";
-            context.fillText(accidental === "flat" ? "♭" : "♯", x - Math.max(8, spacing), y);
+            context.fillText(accidental === "flat" ? "♭" : "♯", accidentalX, y);
             context.restore();
           },
           {
@@ -6415,6 +6979,9 @@ function drawScoreStaffEditorCanvas() {
   scoreStaffGeometry = {
     xLeft,
     xRight,
+    accidentalZoneLeft,
+    accidentalZoneRight,
+    accidentalSlotX,
     spacing,
     beatsInSystem,
     staffTop,
@@ -6437,6 +7004,10 @@ function addScoreEventFromStaffCanvas(clientX, clientY) {
   if (!guide) {
     return;
   }
+  if (guide.inAccidentalZone) {
+    applyScoreStaffLineAccidentalFromGuide();
+    return;
+  }
   const noteType = String((document.getElementById("scoreStaffNoteType") || {}).value || "quarter");
   const types = scoreTypeMap();
   const noteInfo = types[noteType] || { beats: 1, is_rest: false };
@@ -6457,7 +7028,13 @@ function addScoreEventFromStaffCanvas(clientX, clientY) {
   if (!noteInfo.is_rest) {
     const steps = Number(guide.step || 0);
     const naturalPitch = scoreNaturalPitch(scoreStaffGeometry.anchorPitch, steps);
-    accidental = scoreStaffSelectedAccidental();
+    const rowRule = scoreStaffLineAccidentalRuleForStep(
+      scoreEditing,
+      scoreStaffGeometry.systemGlobalIndex,
+      scoreStaffGeometry.staff,
+      steps
+    );
+    accidental = rowRule ? rowRule.accidental : scoreStaffSelectedAccidental();
     pitch = scorePitchFromNaturalAndAccidental(naturalPitch, accidental);
     if (!Number.isInteger(pitch)) {
       showBanner("La alteración seleccionada no aplica a esa nota.", "warning");
@@ -6612,6 +7189,15 @@ function updateScoreEventAccidentalFromStaffCanvas(clientX, clientY) {
   const beatsPerPage = scoreStorageBeatsPerPage(scoreEditing);
   const targetStart = scoreEventAbsoluteStartBeat(event, beatsPerPage);
   const targetStaff = scoreEventStaff(event);
+  const targetSystem = scoreEventSystemIndex(scoreEditing, event);
+  const targetStep = scoreStepsFromPitch(scoreStaffGeometry.anchorPitch, displayPitch);
+  const rowRule = scoreStaffLineAccidentalRuleForStep(
+    scoreEditing,
+    targetSystem,
+    targetStaff,
+    targetStep
+  );
+  const shouldOverride = Boolean(rowRule && rowRule.accidental !== targetAccidental);
   const conflict = scoreEditing.events.some((otherEvent, otherIndex) => {
     if (otherIndex === closest) {
       return false;
@@ -6634,11 +7220,21 @@ function updateScoreEventAccidentalFromStaffCanvas(clientX, clientY) {
     return true;
   }
   const currentAccidental = scoreAccidentalFromEvent(event);
-  if (Number(event.pitch) === targetPitch && currentAccidental === targetAccidental) {
+  const currentOverride = event.accidental_override === true;
+  if (
+    Number(event.pitch) === targetPitch
+    && currentAccidental === targetAccidental
+    && currentOverride === shouldOverride
+  ) {
     return true;
   }
   event.pitch = targetPitch;
   event.accidental = targetAccidental;
+  if (shouldOverride) {
+    event.accidental_override = true;
+  } else {
+    delete event.accidental_override;
+  }
   markScoreEditorPlaybackDirty();
   drawScoreStaffEditorCanvas();
   drawScoreCanvas();
@@ -6655,6 +7251,10 @@ function onScoreStaffCanvasClick(event) {
   }
   if (scoreStaffEditMode === "flip") {
     toggleScoreEventStemFromStaffCanvas(event.clientX, event.clientY);
+    return;
+  }
+  if (scoreStaffGuidePoint && scoreStaffGuidePoint.inAccidentalZone) {
+    applyScoreStaffLineAccidentalFromGuide();
     return;
   }
   const currentNoteType = String((document.getElementById("scoreStaffNoteType") || {}).value || "quarter");

@@ -133,6 +133,7 @@ def default_score(name=None):
         "key_signature": "C",
         "upper_clef": "sol",
         "lower_clef": "fa",
+        "staff_line_accidentals": [],
         "events": []
     }
 
@@ -172,6 +173,32 @@ def sanitize_score(data, index=0):
         lower_clef = "fa"
     score["upper_clef"] = upper_clef
     score["lower_clef"] = lower_clef
+    staff_line_accidentals = []
+    raw_staff_line_accidentals = source.get("staff_line_accidentals", [])
+    if isinstance(raw_staff_line_accidentals, list):
+        merged = {}
+        for raw in raw_staff_line_accidentals:
+            if not isinstance(raw, dict):
+                continue
+            staff = raw.get("staff")
+            if staff not in ("treble", "bass"):
+                continue
+            accidental = str(raw.get("accidental", "")).strip().lower()
+            if accidental not in ("flat", "sharp"):
+                continue
+            step = _bounded_int(raw.get("step"), 0, -64, 64)
+            system_index = _bounded_int(raw.get("system_index"), 0, 0, 100000)
+            merged[(system_index, staff, step)] = {
+                "system_index": system_index,
+                "staff": staff,
+                "step": step,
+                "accidental": accidental
+            }
+        staff_line_accidentals = sorted(
+            merged.values(),
+            key=lambda item: (item["system_index"], item["staff"], item["step"])
+        )
+    score["staff_line_accidentals"] = staff_line_accidentals
 
     events = []
     raw_events = source.get("events", [])
@@ -200,10 +227,12 @@ def sanitize_score(data, index=0):
             pitch = raw.get("pitch")
             stem_down = raw.get("stem_down")
             accidental = raw.get("accidental")
+            accidental_override = raw.get("accidental_override")
             if note_info["is_rest"]:
                 pitch = None
                 stem_down = None
                 accidental = None
+                accidental_override = None
             else:
                 pitch = _bounded_int(pitch, 60, 0, 127)
                 accidental = _normalize_accidental_for_pitch(accidental, pitch)
@@ -234,6 +263,8 @@ def sanitize_score(data, index=0):
             }
             if stem_down is not None:
                 event["stem_down"] = bool(stem_down)
+            if accidental_override is True:
+                event["accidental_override"] = True
             events.append(event)
     events.sort(key=lambda item: (item["page"], item["start_beat"], item["id"]))
     score["events"] = events
