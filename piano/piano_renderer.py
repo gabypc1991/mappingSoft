@@ -160,6 +160,7 @@ def render_keyboard(
     high = settings.keyboard_max_pitch
 
     active = set()
+    active_progress = {}
     upcoming_progress = {}
     highlighted = {
         int(pitch)
@@ -175,6 +176,17 @@ def render_keyboard(
             continue
         if note.start <= now < note.end:
             active.add(note.pitch)
+            remaining = max(0.0, note.end - now)
+            duration = max(0.0, note.end - note.start)
+            release_window = min(upcoming_seconds, duration)
+            if release_window > 0.0 and remaining < release_window:
+                progress = remaining / release_window
+                progress = max(0.0, min(1.0, progress))
+            else:
+                progress = 1.0
+            previous = active_progress.get(note.pitch, 0.0)
+            if progress > previous:
+                active_progress[note.pitch] = progress
         elif now < note.start <= now + upcoming_seconds:
             if progressive_fill:
                 progress = 1.0 - ((note.start - now) / upcoming_seconds)
@@ -188,10 +200,14 @@ def render_keyboard(
     border = (85, 85, 85)
     highlight_fill_alpha = 0.45
 
-    def note_active_fill(pitch, default):
-        if pitch in active:
-            return hand_state_color(settings, hand_for_pitch(settings, pitch), "active")
-        return default
+    def note_active_fill(pitch):
+        progress = active_progress.get(pitch)
+        if progress is None:
+            return None, 0.0
+        return (
+            hand_state_color(settings, hand_for_pitch(settings, pitch), "active"),
+            progress
+        )
 
     def note_upcoming_fill(pitch):
         progress = upcoming_progress.get(pitch)
@@ -223,8 +239,19 @@ def render_keyboard(
             continue
         draw_x0 = min(width - 1, max(0, x0))
         draw_x1 = max(draw_x0, min(width - 1, x1))
-        fill = note_active_fill(pitch, (240, 240, 240) if show_keys else (0, 0, 0))
-        cv2.rectangle(image, (draw_x0, 0), (draw_x1, height - 1), fill, -1)
+        cv2.rectangle(
+            image,
+            (draw_x0, 0),
+            (draw_x1, height - 1),
+            (240, 240, 240) if show_keys else (0, 0, 0),
+            -1
+        )
+        active_fill, active_fill_progress = note_active_fill(pitch)
+        if active_fill is not None:
+            fill_height = max(1, int(round(height * active_fill_progress)))
+            fill_height = min(height, fill_height)
+            fill_top = max(0, height - fill_height)
+            cv2.rectangle(image, (draw_x0, fill_top), (draw_x1, height - 1), active_fill, -1)
         upcoming_fill, progress = note_upcoming_fill(pitch)
         if upcoming_fill is not None:
             fill_height = max(1, int(round(height * progress)))
@@ -277,8 +304,20 @@ def render_keyboard(
         draw_x0 = min(width - 1, max(0, x0))
         draw_x1 = max(draw_x0, min(width - 1, x1))
         key_height = int(height * 0.62)
-        fill = note_active_fill(pitch, (20, 20, 20) if show_keys else (0, 0, 0))
-        cv2.rectangle(image, (draw_x0, 0), (draw_x1, key_height), fill, -1)
+        cv2.rectangle(
+            image,
+            (draw_x0, 0),
+            (draw_x1, key_height),
+            (20, 20, 20) if show_keys else (0, 0, 0),
+            -1
+        )
+        active_fill, active_fill_progress = note_active_fill(pitch)
+        if active_fill is not None:
+            key_extent = key_height + 1
+            fill_height = max(1, int(round(key_extent * active_fill_progress)))
+            fill_height = min(key_extent, fill_height)
+            fill_top = max(0, key_extent - fill_height)
+            cv2.rectangle(image, (draw_x0, fill_top), (draw_x1, key_height), active_fill, -1)
         upcoming_fill, progress = note_upcoming_fill(pitch)
         if upcoming_fill is not None:
             fill_height = max(1, int(round((key_height + 1) * progress)))

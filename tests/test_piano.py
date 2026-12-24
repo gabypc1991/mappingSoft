@@ -1049,7 +1049,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             "show_note_names": False
         })
         frame = render_keyboard(
-            100, 40, [MidiNote(60, 0.0, 1.0, 80, 0, 0)], 0.5, settings
+            100, 40, [MidiNote(60, 0.0, 6.0, 80, 0, 0)], 0.5, settings
         )
         self.assertEqual(tuple(frame[10, 50]), (0, 255, 0))
 
@@ -1115,6 +1115,29 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         full = render_keyboard(120, 40, [note], 0.0, settings, show_keys=False)
         self.assertEqual(tuple(full[20, 60]), (0, 255, 0))
 
+    def test_keyboard_active_fill_is_consumed_from_top_with_note_release(self):
+        settings = PianoSettings({
+            "keyboard_min_pitch": 60,
+            "keyboard_max_pitch": 60,
+            "left_max_pitch": 60,
+            "left_active_color": "#00ff00",
+            "anticipation_seconds": 4.0,
+            "anticipation_scale": 1.0,
+            "keyboard_entry_zone_eighths": 2
+        })
+        long_note = MidiNote(60, 0.0, 6.0, 80, 0, 0)
+        far_from_end = render_keyboard(120, 40, [long_note], 2.0, settings, show_keys=False)
+        self.assertEqual(tuple(far_from_end[5, 60]), (0, 255, 0))
+        self.assertEqual(tuple(far_from_end[30, 60]), (0, 255, 0))
+        near_end = render_keyboard(120, 40, [long_note], 4.5, settings, show_keys=False)
+        self.assertEqual(tuple(near_end[5, 60]), (0, 0, 0))
+        self.assertEqual(tuple(near_end[30, 60]), (0, 255, 0))
+
+        short_note = MidiNote(60, 0.0, 1.5, 80, 0, 0)
+        short_note_mid = render_keyboard(120, 40, [short_note], 0.75, settings, show_keys=False)
+        self.assertEqual(tuple(short_note_mid[5, 60]), (0, 0, 0))
+        self.assertEqual(tuple(short_note_mid[30, 60]), (0, 255, 0))
+
     def test_keyboard_width_ratio_applies_global_white_and_black_offsets(self):
         from piano import piano_renderer
 
@@ -1174,7 +1197,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             "show_midi_numbers": False,
             "key_widths": {"62": 1.5}
         })
-        note = MidiNote(62, 0.0, 1.0, 80, 0, 0)
+        note = MidiNote(62, 0.0, 4.0, 80, 0, 0)
         baseline_frame = render_keyboard(500, 100, [note], 0.5, baseline, show_keys=False)
         widened_frame = render_keyboard(500, 100, [note], 0.5, widened, show_keys=False)
         baseline_columns = np.where(np.all(baseline_frame[40] == (0, 255, 0), axis=1))[0]
@@ -1200,7 +1223,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             "show_midi_numbers": False,
             "key_widths": {"61": 1.5}
         })
-        note = MidiNote(61, 0.0, 1.0, 80, 0, 0)
+        note = MidiNote(61, 0.0, 4.0, 80, 0, 0)
         baseline_frame = render_keyboard(500, 100, [note], 0.5, baseline, show_keys=False)
         widened_frame = render_keyboard(500, 100, [note], 0.5, widened, show_keys=False)
         baseline_columns = np.where(np.all(baseline_frame[30] == (0, 255, 0), axis=1))[0]
@@ -1802,7 +1825,7 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             "show_note_names": False
         })
         frame = render_keyboard(
-            100, 40, [MidiNote(61, 0.0, 1.0, 80, 0, 0)], 0.5, settings
+            100, 40, [MidiNote(61, 0.0, 6.0, 80, 0, 0)], 0.5, settings
         )
         self.assertEqual(tuple(frame[10, 50]), (0, 255, 0))
 
