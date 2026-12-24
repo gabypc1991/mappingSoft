@@ -3969,6 +3969,22 @@ class VideoMapper:
                 raise ValueError("La subdivisión del metrónomo debe ser texto.")
             session.set_metronome_subdivision(value)
             session.save_project()
+        elif action == "metronome_bpm":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("El BPM del metrónomo necesita un valor numérico.")
+            if not math.isfinite(value):
+                raise ValueError("El BPM del metrónomo no es válido.")
+            rounded_bpm = int(round(float(value)))
+            if not session.METRONOME_BPM_MIN <= rounded_bpm <= session.METRONOME_BPM_MAX:
+                raise ValueError(
+                    "El BPM del metrónomo debe estar entre "
+                    f"{session.METRONOME_BPM_MIN} y {session.METRONOME_BPM_MAX}."
+                )
+            session.set_metronome_bpm(rounded_bpm)
+            session.save_project()
+        elif action == "metronome_sync":
+            session.sync_metronome_tempo()
+            session.save_project()
         else:
             raise ValueError("Comando MIDI no válido.")
         self.redraw()
@@ -9121,6 +9137,8 @@ class VideoMapper:
             "keyboard_progressive_upcoming_fill",
             "sound_enabled",
             "metronome_enabled",
+            "metronome_tempo_mode",
+            "metronome_bpm",
             "metronome_subdivision",
             "audio_output_name",
             "audio_muted",
@@ -9202,6 +9220,12 @@ class VideoMapper:
                 raise ValueError("La nomenclatura debe ser C o DO.")
             changes["note_notation"] = notation
 
+        if "metronome_tempo_mode" in values:
+            tempo_mode = str(values.get("metronome_tempo_mode") or "").strip().lower()
+            if tempo_mode not in ("sync", "manual"):
+                raise ValueError("El modo de tempo del metrónomo no es válido.")
+            changes["metronome_tempo_mode"] = tempo_mode
+
         if "metronome_subdivision" in values:
             subdivision = str(values.get("metronome_subdivision") or "").strip()
             if subdivision not in self.piano_session.METRONOME_SUBDIVISION_MAP:
@@ -9227,11 +9251,14 @@ class VideoMapper:
             "keyboard_max_pitch",
             "left_max_pitch",
             "keyboard_semitone_offset",
-            "keyboard_entry_zone_eighths"
+            "keyboard_entry_zone_eighths",
+            "metronome_bpm"
         )
         for key in int_keys:
             if key in values:
                 changes[key] = read_number(key, integer=True)
+        if "metronome_bpm" in values and "metronome_tempo_mode" not in changes:
+            changes["metronome_tempo_mode"] = "manual"
 
         float_keys = (
             "anticipation_seconds",
@@ -9310,6 +9337,18 @@ class VideoMapper:
             raise ValueError("score_symbol_size_offset_percent debe estar entre -50 y 50.")
         if not 0.0 <= merged["audio_volume_percent"] <= 100.0:
             raise ValueError("audio_volume_percent debe estar entre 0 y 100.")
+        if merged.get("metronome_tempo_mode") not in ("sync", "manual"):
+            raise ValueError("metronome_tempo_mode debe ser sync o manual.")
+        if not (
+            self.piano_session.METRONOME_BPM_MIN
+            <= merged["metronome_bpm"]
+            <= self.piano_session.METRONOME_BPM_MAX
+        ):
+            raise ValueError(
+                "metronome_bpm debe estar entre "
+                f"{self.piano_session.METRONOME_BPM_MIN} y "
+                f"{self.piano_session.METRONOME_BPM_MAX}."
+            )
 
         settings.update(**changes)
         if {"sound_enabled", "audio_output_name", "metronome_enabled"} & set(changes):

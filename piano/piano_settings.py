@@ -6,6 +6,8 @@ DEFAULT_SETTINGS = {
     "midi_file": "",
     "sound_enabled": False,
     "metronome_enabled": False,
+    "metronome_tempo_mode": "sync",
+    "metronome_bpm": 120,
     "metronome_subdivision": "quarter",
     "audio_output_name": "",
     "audio_muted": False,
@@ -90,11 +92,14 @@ class PianoSettings:
         bounded_float("indicator_size", 0.8, 0.1, 1.0)
         bounded_float("score_symbol_size_offset_percent", 0.0, -50.0, 50.0)
         bounded_float("audio_volume_percent", 100.0, 0.0, 100.0)
+        bounded_int("metronome_bpm", 120, 20, 280)
 
         if data.get("note_notation") not in ("C", "DO"):
             data["note_notation"] = "C"
         if data.get("anticipation_orientation") not in ("vertical", "horizontal"):
             data["anticipation_orientation"] = "vertical"
+        if data.get("metronome_tempo_mode") not in ("sync", "manual"):
+            data["metronome_tempo_mode"] = "sync"
         for key, default in (
             ("show_note_names", True),
             ("show_midi_numbers", False),

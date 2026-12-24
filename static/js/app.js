@@ -177,15 +177,6 @@ const SCORE_NOTE_HEAD_ANCHOR_RATIO = {
   x: 0.344,
   y: 0.701
 };
-const PIANO_METRONOME_SUBDIVISION_OPTIONS = [
-  { key: "whole", label: "1/1 · Redonda" },
-  { key: "half", label: "1/2 · Blanca" },
-  { key: "quarter", label: "1/4 · Negra" },
-  { key: "eighth", label: "1/8 · Corchea" },
-  { key: "eighth_triplet", label: "1/8T · Tresillo" },
-  { key: "sixteenth", label: "1/16 · Semicorchea" },
-  { key: "thirty_second", label: "1/32 · Fusa" }
-];
 
 const SIDE_GROUP_DEFAULT_EXPANDED = {
   project: true,
@@ -3073,59 +3064,14 @@ function onScoreNoteDurationLineToggleChange(checked) {
   setScoreNoteDurationLineEnabled(Boolean(checked));
 }
 
-function ensurePianoMetronomeSubdivisionOptions(select, options, selectedKey) {
-  if (!select) {
-    return;
+function clampPianoMetronomeBpm(rawValue, minimum = 20, maximum = 280, fallback = 120) {
+  const parsed = Number(rawValue);
+  const boundedFallback = Math.max(minimum, Math.min(maximum, Math.round(Number(fallback) || 120)));
+  if (!Number.isFinite(parsed)) {
+    return boundedFallback;
   }
-  const fallbackOptions = (
-    typeof PIANO_METRONOME_SUBDIVISION_OPTIONS !== "undefined"
-      ? PIANO_METRONOME_SUBDIVISION_OPTIONS
-      : [
-        { key: "whole", label: "1/1 · Redonda" },
-        { key: "half", label: "1/2 · Blanca" },
-        { key: "quarter", label: "1/4 · Negra" },
-        { key: "eighth", label: "1/8 · Corchea" },
-        { key: "eighth_triplet", label: "1/8T · Tresillo" },
-        { key: "sixteenth", label: "1/16 · Semicorchea" },
-        { key: "thirty_second", label: "1/32 · Fusa" }
-      ]
-  );
-  const source = Array.isArray(options) && options.length > 0
-    ? options
-    : fallbackOptions;
-  const normalized = source
-    .map((item) => {
-      if (!item || typeof item.key !== "string") {
-        return null;
-      }
-      return {
-        key: item.key,
-        label: typeof item.label === "string" && item.label.trim()
-          ? item.label
-          : item.key
-      };
-    })
-    .filter((item) => item !== null);
-  if (typeof select.add === "function" && typeof Option !== "undefined") {
-    if (!select.dataset || typeof select.dataset !== "object") {
-      select.dataset = {};
-    }
-    const signature = normalized.map((item) => `${item.key}:${item.label}`).join("|");
-    if (select.dataset.optionsSignature !== signature) {
-      select.innerHTML = "";
-      normalized.forEach((item) => {
-        select.add(new Option(item.label, item.key));
-      });
-      select.dataset.optionsSignature = signature;
-    }
-  }
-  const fallbackKey = normalized.some((item) => item.key === "quarter")
-    ? "quarter"
-    : (normalized[0] ? normalized[0].key : "quarter");
-  const target = normalized.some((item) => item.key === selectedKey) ? selectedKey : fallbackKey;
-  if (document.activeElement !== select || !select.value) {
-    select.value = target;
-  }
+  const rounded = Math.round(parsed);
+  return Math.max(minimum, Math.min(maximum, rounded));
 }
 
 function syncPianoMetronomeControls(data) {
@@ -3133,17 +3079,75 @@ function syncPianoMetronomeControls(data) {
   if (enabledInput) {
     enabledInput.checked = Boolean(data && data.metronome_enabled);
   }
-  const subdivisionSelect = document.getElementById("pianoMetronomeSubdivision");
-  if (!subdivisionSelect) {
-    return;
-  }
-  ensurePianoMetronomeSubdivisionOptions(
-    subdivisionSelect,
-    data && data.metronome_subdivision_options,
-    data && typeof data.metronome_subdivision === "string"
-      ? data.metronome_subdivision
-      : "quarter"
+  const bpmInput = document.getElementById("pianoMetronomeBpm");
+  const syncButton = document.getElementById("pianoMetronomeSync");
+  const modeBadge = document.getElementById("pianoMetronomeMode");
+  const minBpm = clampPianoMetronomeBpm(data && data.metronome_bpm_min, 20, 280, 20);
+  const maxBpm = clampPianoMetronomeBpm(data && data.metronome_bpm_max, minBpm, 280, 280);
+  const manualBpm = clampPianoMetronomeBpm(data && data.metronome_bpm, minBpm, maxBpm, 120);
+  const mode = data && data.metronome_tempo_mode === "manual" ? "manual" : "sync";
+  const effectiveBpm = clampPianoMetronomeBpm(
+    data && data.metronome_effective_bpm,
+    minBpm,
+    maxBpm,
+    manualBpm
   );
+  const displayBpm = mode === "sync" ? effectiveBpm : manualBpm;
+
+  if (bpmInput) {
+    bpmInput.min = String(minBpm);
+    bpmInput.max = String(maxBpm);
+    if (document.activeElement !== bpmInput || !bpmInput.value) {
+      bpmInput.value = String(displayBpm);
+    }
+  }
+
+  if (syncButton) {
+    syncButton.disabled = mode === "sync";
+  }
+
+  if (modeBadge) {
+    modeBadge.textContent = mode === "sync" ? "SYNC" : "MANUAL";
+    modeBadge.className = mode === "sync"
+      ? "badge text-bg-info"
+      : "badge text-bg-secondary";
+  }
+}
+
+async function onPianoMetronomeBpmChange(input) {
+  const minimum = clampPianoMetronomeBpm(
+    pianoState && pianoState.metronome_bpm_min,
+    20,
+    280,
+    20
+  );
+  const maximum = clampPianoMetronomeBpm(
+    pianoState && pianoState.metronome_bpm_max,
+    minimum,
+    280,
+    280
+  );
+  const fallback = clampPianoMetronomeBpm(
+    pianoState && pianoState.metronome_bpm,
+    minimum,
+    maximum,
+    120
+  );
+  const bpm = clampPianoMetronomeBpm(input && input.value, minimum, maximum, fallback);
+  if (input) {
+    input.value = String(bpm);
+  }
+  const result = await pianoCommand("metronome_bpm", bpm);
+  if (!result && pianoState) {
+    syncPianoMetronomeControls(pianoState);
+  }
+}
+
+async function syncPianoMetronomeTempo() {
+  const result = await pianoCommand("metronome_sync");
+  if (!result && pianoState) {
+    syncPianoMetronomeControls(pianoState);
+  }
 }
 
 function syncPianoControls(data) {

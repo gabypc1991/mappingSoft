@@ -106,12 +106,14 @@ ejecución y se limpia al guardar o cerrar el panel de ajustes.
   centrada.
   En el transporte web también hay controles `- Zona / Reset (4/8) / + Zona`
   para ajustar y guardar al instante la zona de ingreso del teclado (1/8 a 7/8).
-  También incluye un bloque **Metrónomo** (activo + subdivisión rítmica:
-  redonda, blanca, negra, corchea, tresillo de corchea, semicorchea y fusa).
+  También incluye un bloque **Metrónomo** con activación, BPM manual
+  configurable (20 a 280) y botón **Sync 🎵** para volver al tempo
+  sincronizado con la canción.
   El metrónomo suena independiente de la casilla **Sonido**, acentúa el primer
   tiempo de cada compás y durante la cuenta regresiva intenta mantener
-  sincronía con la línea temporal de la canción. En reproducción MIDI toma
-  el tempo del archivo activo (incluyendo cambios de tempo).
+  sincronía con la línea temporal de la canción. En modo sincronizado toma
+  el tempo de la fuente activa; en reproducción MIDI sigue también los cambios
+  de tempo del archivo.
   La lectura de estado para transporte web (tiempo/slider) prioriza reloj de
   reproducción aun cuando el render visual esté bajo carga.
   En la web, este transporte está debajo del panel principal de visualización

@@ -10,7 +10,7 @@
     integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
     crossorigin="anonymous"
   >
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=20261221-1955">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=20261223-2253">
 </head>
 <body>
   <div id="appBanner" class="app-banner" hidden role="status" aria-live="polite">
@@ -62,9 +62,9 @@
         >Proyecto</button>
         <div id="sideGroupBody-project" class="side-group-body">
           <span id="projectTag" class="badge text-bg-info w-100 text-start">Proyecto</span>
-          <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="openProjectsModal()">Proyectos 📁</button>
-          <button class="btn btn-warning btn-sm toolbar-btn w-100" onclick="executeAll()">Iniciar ▶️</button>
-          <button class="btn btn-secondary btn-sm toolbar-btn w-100" onclick="exitExecution()">Detener ⏹️</button>
+          <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openProjectsModal()"><span class="btn-emoji-stack-icon">📁</span><span class="btn-emoji-stack-text">Proyectos</span></button>
+          <button class="btn btn-warning btn-sm toolbar-btn btn-emoji-stack w-100" onclick="executeAll()"><span class="btn-emoji-stack-icon">▶️</span><span class="btn-emoji-stack-text">Iniciar</span></button>
+          <button class="btn btn-secondary btn-sm toolbar-btn btn-emoji-stack w-100" onclick="exitExecution()"><span class="btn-emoji-stack-icon">⏹️</span><span class="btn-emoji-stack-text">Detener</span></button>
         </div>
       </div>
       <div id="sideGroup-midi" class="side-group">
@@ -76,8 +76,8 @@
           onclick="toggleSideGroup('midi')"
         >MIDI</button>
         <div id="sideGroupBody-midi" class="side-group-body">
-          <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="openMidiLibrary()">Biblioteca 🎶</button>
-          <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="openScoreLibrary()">Partituras 🎼</button>
+          <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openMidiLibrary()"><span class="btn-emoji-stack-icon">🎶</span><span class="btn-emoji-stack-text">Biblioteca</span></button>
+          <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openScoreLibrary()"><span class="btn-emoji-stack-icon">🎼</span><span class="btn-emoji-stack-text">Partituras</span></button>
         </div>
       </div>
       <div id="sideGroup-control" class="side-group collapsed">
@@ -98,9 +98,9 @@
               onclick="toggleSideSubgroup('controlweb')"
             >Control web</button>
             <div id="sideSubgroupBody-controlweb" class="side-subgroup-body">
-              <button class="btn btn-primary btn-sm toolbar-btn w-100" onclick="takeControl()">Tomar control</button>
-              <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="releaseControl()">Soltar control</button>
-              <button class="btn btn-outline-light btn-sm toolbar-btn w-100" onclick="openPianoSettings()">Ajustes Piano</button>
+              <button class="btn btn-primary btn-sm toolbar-btn btn-emoji-stack w-100" onclick="takeControl()"><span class="btn-emoji-stack-icon">🕹️</span><span class="btn-emoji-stack-text">Tomar</span></button>
+              <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="releaseControl()"><span class="btn-emoji-stack-icon">✋</span><span class="btn-emoji-stack-text">Soltar</span></button>
+              <button class="btn btn-outline-light btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openPianoSettings()"><span class="btn-emoji-stack-icon">⚙️</span><span class="btn-emoji-stack-text">Ajustes</span></button>
             </div>
           </div>
           <div id="sideSubgroup-scene" class="side-subgroup collapsed">
@@ -112,9 +112,9 @@
               onclick="toggleSideSubgroup('scene')"
             >Escena</button>
             <div id="sideSubgroupBody-scene" class="side-subgroup-body" hidden>
-              <button class="btn btn-success btn-sm toolbar-btn w-100" onclick="newScene()">+ Escena</button>
+              <button class="btn btn-success btn-sm toolbar-btn btn-emoji-stack w-100" onclick="newScene()"><span class="btn-emoji-stack-icon">➕</span><span class="btn-emoji-stack-text">Escena</span></button>
               <select id="sceneSelect" class="form-select form-select-sm" onchange="selectScene()"></select>
-              <button class="btn btn-outline-danger btn-sm toolbar-btn w-100" onclick="deleteScene()">Eliminar escena</button>
+              <button class="btn btn-outline-danger btn-sm toolbar-btn btn-emoji-stack w-100" onclick="deleteScene()"><span class="btn-emoji-stack-icon">🗑️</span><span class="btn-emoji-stack-text">Eliminar</span></button>
               <select id="screenSelect" class="form-select form-select-sm" onchange="assignScreen()"></select>
               <select id="orientationSelect" class="form-select form-select-sm" onchange="assignOrientation()">
                 <option value="horizontal">Horizontal</option>
@@ -122,9 +122,9 @@
                 <option value="horizontal_inverted">Horizontal invertida</option>
                 <option value="vertical_inverted">Vertical invertida</option>
               </select>
-              <button class="btn btn-outline-info btn-sm toolbar-btn w-100" onclick="rescaleScene()">Reescalar</button>
-              <button class="btn btn-info btn-sm toolbar-btn w-100" onclick="openGallery('add')">+ Cara</button>
-              <button class="btn btn-outline-info btn-sm toolbar-btn w-100" onclick="openGallery('add', 'circle')">+ Círculo</button>
+              <button class="btn btn-outline-info btn-sm toolbar-btn btn-emoji-stack w-100" onclick="rescaleScene()"><span class="btn-emoji-stack-icon">📐</span><span class="btn-emoji-stack-text">Reescalar</span></button>
+              <button class="btn btn-info btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openGallery('add')"><span class="btn-emoji-stack-icon">🖼️</span><span class="btn-emoji-stack-text">Cara</span></button>
+              <button class="btn btn-outline-info btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openGallery('add', 'circle')"><span class="btn-emoji-stack-icon">⭕</span><span class="btn-emoji-stack-text">Círculo</span></button>
             </div>
           </div>
         </div>
@@ -139,8 +139,8 @@
         >Red</button>
         <div id="sideGroupBody-red" class="side-group-body" hidden>
           <span id="lanUrlTag" class="badge text-bg-secondary w-100 text-start">URL LAN</span>
-          <button class="btn btn-outline-info btn-sm toolbar-btn w-100" onclick="copyLanUrl()">Copiar URL</button>
-          <button class="btn btn-outline-info btn-sm toolbar-btn w-100" onclick="openDevicesModal()">Buscar dispositivos</button>
+          <button class="btn btn-outline-info btn-sm toolbar-btn btn-emoji-stack w-100" onclick="copyLanUrl()"><span class="btn-emoji-stack-icon">📋</span><span class="btn-emoji-stack-text">Copiar</span></button>
+          <button class="btn btn-outline-info btn-sm toolbar-btn btn-emoji-stack w-100" onclick="openDevicesModal()"><span class="btn-emoji-stack-icon">📡</span><span class="btn-emoji-stack-text">Buscar</span></button>
         </div>
       </div>
     </aside>
@@ -153,29 +153,29 @@
           <div class="score-exec-toolbar">
             <div class="d-flex flex-wrap gap-2 align-items-center">
               <strong>Vista de partitura 🎼</strong>
-              <button class="btn btn-outline-light btn-sm" onclick="previewScorePages(-2)">◀◀</button>
-              <button class="btn btn-outline-light btn-sm" onclick="previewScorePages(2)">▶▶</button>
+              <button class="btn btn-outline-light btn-sm" onclick="previewScorePages(-2)" title="Retroceder páginas">◀◀</button>
+              <button class="btn btn-outline-light btn-sm" onclick="previewScorePages(2)" title="Avanzar páginas">▶▶</button>
               <span id="scoreExecPageInfo" class="badge text-bg-secondary">Páginas -</span>
             </div>
             <div class="d-flex flex-wrap gap-2 align-items-center">
               <div class="score-exec-control-group">
                 <span class="score-exec-control-title">Zoom / posición</span>
                 <div class="score-exec-control-actions">
-                  <button class="btn btn-outline-info btn-sm" onclick="adjustScoreExecZoom(-0.1)">🔍🔽</button>
-                  <button class="btn btn-outline-info btn-sm" onclick="adjustScoreExecZoom(0.1)">🔍🔼</button>
-                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(0, -24)">⬆️</button>
-                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(-24, 0)">⬅️</button>
-                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(24, 0)">➡️</button>
-                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(0, 24)">⬇️</button>
-                  <button class="btn btn-outline-secondary btn-sm" onclick="resetScoreExecView()">🔄 Vista</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="adjustScoreExecZoom(-0.1)" title="Alejar">🔍🔽</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="adjustScoreExecZoom(0.1)" title="Acercar">🔍🔼</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(0, -24)" title="Mover arriba">⬆️</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(-24, 0)" title="Mover izquierda">⬅️</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(24, 0)" title="Mover derecha">➡️</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="panScoreExec(0, 24)" title="Mover abajo">⬇️</button>
+                  <button class="btn btn-outline-secondary btn-sm" onclick="resetScoreExecView()" title="Reset vista">🔄 Vista</button>
                 </div>
               </div>
               <div class="score-exec-control-group">
                 <span class="score-exec-control-title">Tamaño símbolos</span>
                 <div class="score-exec-control-actions">
-                  <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(-1)">🎵🔽</button>
-                  <button class="btn btn-outline-secondary btn-sm" onclick="resetScoreSymbolSizeOffset()">🎵🔄</button>
-                  <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(1)">🎵🔼</button>
+                  <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(-1)" title="Reducir símbolos">🎵🔽</button>
+                  <button class="btn btn-outline-secondary btn-sm" onclick="resetScoreSymbolSizeOffset()" title="Reset símbolos">🎵🔄</button>
+                  <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(1)" title="Aumentar símbolos">🎵🔼</button>
                   <button class="btn btn-outline-secondary btn-sm" onclick="pulseScoreSymbolSizeOffset()" title="Pulso de refresco símbolos">🔄</button>
                   <span id="scoreExecSymbolSizeLabel" class="badge text-bg-secondary">🎵: 0.0%</span>
                 </div>
@@ -238,9 +238,27 @@
                 <span class="piano-metronome-title">Metrónomo</span>
                 <div class="piano-metronome-controls">
                   <label class="mb-0"><input id="pianoMetronomeEnabled" type="checkbox" onchange="pianoCommand('metronome_enabled', this.checked)"> Activo</label>
-                  <label class="mb-0">Tiempo
-                    <select id="pianoMetronomeSubdivision" class="form-select form-select-sm d-inline-block w-auto" onchange="pianoCommand('metronome_subdivision', this.value)"></select>
+                  <label class="mb-0">BPM
+                    <input
+                      id="pianoMetronomeBpm"
+                      type="number"
+                      min="20"
+                      max="280"
+                      step="1"
+                      value="120"
+                      class="form-control form-control-sm d-inline-block piano-metronome-bpm-input"
+                      onchange="onPianoMetronomeBpmChange(this)"
+                    >
                   </label>
+                  <button
+                    id="pianoMetronomeSync"
+                    class="btn btn-outline-info btn-sm"
+                    type="button"
+                    onclick="syncPianoMetronomeTempo()"
+                    title="Volver a sincronizar con el tempo de la canción"
+                    aria-label="Sincronizar tempo del metrónomo"
+                  >Sync 🎵</button>
+                  <span id="pianoMetronomeMode" class="badge text-bg-secondary">SYNC</span>
                   <label class="d-inline-flex align-items-center gap-1">
                     <input id="scoreNoteDurationLineToggleTransport" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
                     <span>🎵🕰️</span>
@@ -278,11 +296,11 @@
         </div>
         <div class="modal-body">
           <div class="mb-2 d-flex gap-2">
-            <button class="btn btn-success btn-sm" onclick="createScore()">📝➤🎼</button>
-            <button class="btn btn-outline-success btn-sm" onclick="openScoreFromMidiModal()">🔊➤🎼</button>
-            <button class="btn btn-outline-info btn-sm" onclick="useSelectedScore()">Usar</button>
-            <button class="btn btn-outline-light btn-sm" onclick="editSelectedScore()">Editar</button>
-            <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedScore()">🗑️</button>
+            <button class="btn btn-success btn-sm btn-emoji-stack" onclick="createScore()"><span class="btn-emoji-stack-icon">🎼</span><span class="btn-emoji-stack-text">Crear</span></button>
+            <button class="btn btn-outline-success btn-sm btn-emoji-stack" onclick="openScoreFromMidiModal()"><span class="btn-emoji-stack-icon">🔊</span><span class="btn-emoji-stack-text">Transcribir</span></button>
+            <button class="btn btn-outline-info btn-sm btn-emoji-stack" onclick="useSelectedScore()"><span class="btn-emoji-stack-icon">✅</span><span class="btn-emoji-stack-text">Usar</span></button>
+            <button class="btn btn-outline-light btn-sm btn-emoji-stack" onclick="editSelectedScore()"><span class="btn-emoji-stack-icon">✏️</span><span class="btn-emoji-stack-text">Editar</span></button>
+            <button class="btn btn-outline-danger btn-sm btn-emoji-stack" onclick="deleteSelectedScore()"><span class="btn-emoji-stack-icon">🗑️</span><span class="btn-emoji-stack-text">Borrar</span></button>
           </div>
           <select id="scoreList" class="form-select form-select-sm" size="10"></select>
         </div>
@@ -311,8 +329,8 @@
           <select id="scoreFromMidiList" class="form-select form-select-sm" size="10"></select>
         </div>
         <div class="modal-footer border-secondary">
-          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
-          <button class="btn btn-success btn-sm" onclick="createScoreFromSelectedMidi()">Crear partitura</button>
+          <button class="btn btn-outline-secondary btn-sm btn-emoji-stack" data-bs-dismiss="modal"><span class="btn-emoji-stack-icon">❌</span><span class="btn-emoji-stack-text">Cancelar</span></button>
+          <button class="btn btn-success btn-sm btn-emoji-stack" onclick="createScoreFromSelectedMidi()"><span class="btn-emoji-stack-icon">🎼</span><span class="btn-emoji-stack-text">Crear</span></button>
         </div>
       </div>
     </div>
@@ -353,13 +371,13 @@
                 <button class="btn btn-outline-success btn-sm" type="button" onclick="addScoreEditorPage()" title="Agregar hoja">+</button>
               </div>
             </label>
-            <button class="btn btn-outline-light btn-sm" onclick="applyScoreHeader()">Aplicar</button>
+            <button class="btn btn-outline-light btn-sm btn-emoji-stack" onclick="applyScoreHeader()"><span class="btn-emoji-stack-icon">✅</span><span class="btn-emoji-stack-text">Aplicar</span></button>
             <div class="score-exec-control-group">
               <span class="score-exec-control-title">Tamaño símbolos</span>
               <div class="score-exec-control-actions">
-                <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(-1)">🎵🔽</button>
-                <button class="btn btn-outline-secondary btn-sm" onclick="resetScoreSymbolSizeOffset()">🎵🔄</button>
-                <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(1)">🎵🔼</button>
+                <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(-1)" title="Reducir símbolos">🎵🔽</button>
+                <button class="btn btn-outline-secondary btn-sm" onclick="resetScoreSymbolSizeOffset()" title="Reset símbolos">🎵🔄</button>
+                <button class="btn btn-outline-light btn-sm" onclick="adjustScoreSymbolSizeOffset(1)" title="Aumentar símbolos">🎵🔼</button>
                 <button class="btn btn-outline-secondary btn-sm" onclick="pulseScoreSymbolSizeOffset()" title="Pulso de refresco símbolos">🔄</button>
                 <span id="scoreEditorSymbolSizeLabel" class="badge text-bg-secondary">🎵: 0.0%</span>
                 <label class="d-inline-flex align-items-center gap-1">
@@ -397,8 +415,8 @@
           <div id="scoreEditorHint" class="small text-warning mt-2">Usa ✏️ en cada pentagrama para abrir su editor individual (figura/agregar/eliminar).</div>
         </div>
         <div class="modal-footer border-secondary">
-          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">❌ Cancelar</button>
-          <button class="btn btn-success btn-sm" onclick="saveScoreEditor()">💾 Guardar</button>
+          <button class="btn btn-outline-secondary btn-sm btn-emoji-stack" data-bs-dismiss="modal"><span class="btn-emoji-stack-icon">❌</span><span class="btn-emoji-stack-text">Cancelar</span></button>
+          <button class="btn btn-success btn-sm btn-emoji-stack" onclick="saveScoreEditor()"><span class="btn-emoji-stack-icon">💾</span><span class="btn-emoji-stack-text">Guardar</span></button>
         </div>
       </div>
     </div>
@@ -424,11 +442,11 @@
                 <option value="sharp">Sostenido (♯)</option>
               </select>
             </label>
-            <button id="scoreStaffModeAdd" class="btn btn-warning btn-sm" onclick="setScoreStaffEditMode('add')">🎵➕</button>
-            <button id="scoreStaffModeDelete" class="btn btn-outline-danger btn-sm" onclick="setScoreStaffEditMode('delete')">🎵🗑️</button>
-            <button id="scoreStaffModeFlip" class="btn btn-outline-info btn-sm" onclick="setScoreStaffEditMode('flip')">🎵⤸</button>
-            <button id="scoreStaffMappingPreviewToggle" class="btn btn-outline-light btn-sm" onclick="toggleScoreStaffMappingPreview()">🎵👁</button>
-            <button class="btn btn-outline-secondary btn-sm" onclick="closeScoreStaffEditor()">➜]</button>
+            <button id="scoreStaffModeAdd" class="btn btn-warning btn-sm" onclick="setScoreStaffEditMode('add')" title="Modo agregar">🎵➕</button>
+            <button id="scoreStaffModeDelete" class="btn btn-outline-danger btn-sm" onclick="setScoreStaffEditMode('delete')" title="Modo eliminar">🎵🗑️</button>
+            <button id="scoreStaffModeFlip" class="btn btn-outline-info btn-sm" onclick="setScoreStaffEditMode('flip')" title="Modo flip">🎵⤸</button>
+            <button id="scoreStaffMappingPreviewToggle" class="btn btn-outline-light btn-sm" onclick="toggleScoreStaffMappingPreview()" title="Ver nota en mapping">🎵👁</button>
+            <button class="btn btn-outline-secondary btn-sm" onclick="closeScoreStaffEditor()" title="Cerrar editor">➜]</button>
           </div>
           <canvas
             id="scoreStaffCanvas"
@@ -478,10 +496,10 @@
           </div>
         </div>
         <div class="modal-footer border-secondary">
-          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">➜]</button>
-          <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedProject()">🗑️</button>
-          <button class="btn btn-outline-info btn-sm" onclick="openSelectedProject()">📂➤✔️</button>
-          <button class="btn btn-success btn-sm" onclick="createProject()">📝➤📂</button>
+          <button class="btn btn-outline-secondary btn-sm btn-emoji-stack" data-bs-dismiss="modal"><span class="btn-emoji-stack-icon">❌</span><span class="btn-emoji-stack-text">Cerrar</span></button>
+          <button class="btn btn-outline-danger btn-sm btn-emoji-stack" onclick="deleteSelectedProject()"><span class="btn-emoji-stack-icon">🗑️</span><span class="btn-emoji-stack-text">Borrar</span></button>
+          <button class="btn btn-outline-info btn-sm btn-emoji-stack" onclick="openSelectedProject()"><span class="btn-emoji-stack-icon">📂</span><span class="btn-emoji-stack-text">Abrir</span></button>
+          <button class="btn btn-success btn-sm btn-emoji-stack" onclick="createProject()"><span class="btn-emoji-stack-icon">📝</span><span class="btn-emoji-stack-text">Crear</span></button>
         </div>
       </div>
     </div>
@@ -497,10 +515,10 @@
         <div class="modal-body">
           <div class="mb-2 d-flex gap-2">
             <input id="midiUploadInput" type="file" accept=".mid,.midi" hidden onchange="uploadMidiFile()">
-            <button class="btn btn-success btn-sm" onclick="document.getElementById('midiUploadInput').click()">📝➤🔊</button>
-            <button class="btn btn-outline-info btn-sm" onclick="useSelectedMidi()">✔️➤🎼</button>
-            <button class="btn btn-outline-light btn-sm" onclick="renameSelectedMidi()">🏷️➤✏️</button>
-            <button class="btn btn-outline-danger btn-sm" onclick="deleteSelectedMidi()">🗑️</button>
+            <button class="btn btn-success btn-sm btn-emoji-stack" onclick="document.getElementById('midiUploadInput').click()"><span class="btn-emoji-stack-icon">📤</span><span class="btn-emoji-stack-text">Subir</span></button>
+            <button class="btn btn-outline-info btn-sm btn-emoji-stack" onclick="useSelectedMidi()"><span class="btn-emoji-stack-icon">✅</span><span class="btn-emoji-stack-text">Usar</span></button>
+            <button class="btn btn-outline-light btn-sm btn-emoji-stack" onclick="renameSelectedMidi()"><span class="btn-emoji-stack-icon">🏷️</span><span class="btn-emoji-stack-text">Renombrar</span></button>
+            <button class="btn btn-outline-danger btn-sm btn-emoji-stack" onclick="deleteSelectedMidi()"><span class="btn-emoji-stack-icon">🗑️</span><span class="btn-emoji-stack-text">Borrar</span></button>
           </div>
           <div id="midiUploadProgress" class="mb-2" hidden aria-live="polite">
             <div id="midiUploadProgressText" class="small text-light mb-1">📤 Subiendo archivo...</div>
@@ -664,15 +682,15 @@
                       <select id="pianoSurfaceKeyboard" class="form-select form-select-sm"></select>
                     </label>
                     <div class="d-flex gap-2 align-items-end">
-                      <button class="btn btn-outline-info btn-sm" onclick="assignPianoSurface('piano_keyboard')">Asignar teclado</button>
-                      <button class="btn btn-outline-light btn-sm" onclick="createPianoSurface('piano_keyboard')">Crear teclado</button>
+                      <button class="btn btn-outline-info btn-sm btn-emoji-stack" onclick="assignPianoSurface('piano_keyboard')"><span class="btn-emoji-stack-icon">✅</span><span class="btn-emoji-stack-text">Asignar</span></button>
+                      <button class="btn btn-outline-light btn-sm btn-emoji-stack" onclick="createPianoSurface('piano_keyboard')"><span class="btn-emoji-stack-icon">➕</span><span class="btn-emoji-stack-text">Crear</span></button>
                     </div>
                     <label>Superficie anticipación
                       <select id="pianoSurfaceAnticipation" class="form-select form-select-sm"></select>
                     </label>
                     <div class="d-flex gap-2 align-items-end">
-                      <button class="btn btn-outline-info btn-sm" onclick="assignPianoSurface('piano_anticipation')">Asignar anticipación</button>
-                      <button class="btn btn-outline-light btn-sm" onclick="createPianoSurface('piano_anticipation')">Crear anticipación</button>
+                      <button class="btn btn-outline-info btn-sm btn-emoji-stack" onclick="assignPianoSurface('piano_anticipation')"><span class="btn-emoji-stack-icon">✅</span><span class="btn-emoji-stack-text">Asignar</span></button>
+                      <button class="btn btn-outline-light btn-sm btn-emoji-stack" onclick="createPianoSurface('piano_anticipation')"><span class="btn-emoji-stack-icon">➕</span><span class="btn-emoji-stack-text">Crear</span></button>
                     </div>
                   </div>
                 </section>
@@ -702,8 +720,8 @@
           </div>
         </div>
         <div class="modal-footer border-secondary">
-          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cerrar</button>
-          <button class="btn btn-success btn-sm" onclick="savePianoSettings()">Guardar ajustes</button>
+          <button class="btn btn-outline-secondary btn-sm btn-emoji-stack" data-bs-dismiss="modal"><span class="btn-emoji-stack-icon">❌</span><span class="btn-emoji-stack-text">Cerrar</span></button>
+          <button class="btn btn-success btn-sm btn-emoji-stack" onclick="savePianoSettings()"><span class="btn-emoji-stack-icon">💾</span><span class="btn-emoji-stack-text">Guardar</span></button>
         </div>
       </div>
     </div>
@@ -718,7 +736,7 @@
         </div>
         <div class="modal-body">
           <div class="d-flex gap-2 mb-2">
-            <button class="btn btn-outline-info btn-sm" onclick="searchDevices()">Buscar</button>
+            <button class="btn btn-outline-info btn-sm btn-emoji-stack" onclick="searchDevices()"><span class="btn-emoji-stack-icon">🔎</span><span class="btn-emoji-stack-text">Buscar</span></button>
           </div>
           <div class="table-responsive">
             <table class="table table-sm table-dark table-striped align-middle mb-0">
@@ -762,10 +780,10 @@
         </div>
         <div class="modal-footer border-secondary">
           <input id="galleryUploadInput" type="file" accept="image/*,.gif" hidden onchange="uploadGalleryItem()">
-          <button id="galleryUseButton" class="btn btn-success btn-sm" onclick="useGalleryItem()">➕➤🔲</button>
-          <button id="galleryUploadButton" class="btn btn-outline-info btn-sm" onclick="document.getElementById('galleryUploadInput').click()">➕➤🖼️</button>
-          <button id="galleryDeleteButton" class="btn btn-outline-danger btn-sm" onclick="deleteGalleryItem()">🗑️</button>
-          <button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">➜]</button>
+          <button id="galleryUseButton" class="btn btn-success btn-sm btn-emoji-stack" onclick="useGalleryItem()"><span class="btn-emoji-stack-icon">✅</span><span class="btn-emoji-stack-text">Usar</span></button>
+          <button id="galleryUploadButton" class="btn btn-outline-info btn-sm btn-emoji-stack" onclick="document.getElementById('galleryUploadInput').click()"><span class="btn-emoji-stack-icon">📤</span><span class="btn-emoji-stack-text">Subir</span></button>
+          <button id="galleryDeleteButton" class="btn btn-outline-danger btn-sm btn-emoji-stack" onclick="deleteGalleryItem()"><span class="btn-emoji-stack-icon">🗑️</span><span class="btn-emoji-stack-text">Borrar</span></button>
+          <button class="btn btn-outline-secondary btn-sm btn-emoji-stack" data-bs-dismiss="modal"><span class="btn-emoji-stack-icon">❌</span><span class="btn-emoji-stack-text">Cerrar</span></button>
         </div>
       </div>
     </div>

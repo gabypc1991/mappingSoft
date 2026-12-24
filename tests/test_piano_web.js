@@ -77,18 +77,48 @@ async function run() {
   context.syncPianoControls({
     ...playback,
     metronome_enabled: true,
-    metronome_subdivision: "eighth",
+    metronome_tempo_mode: "manual",
+    metronome_bpm: 142,
+    metronome_effective_bpm: 142,
+    metronome_bpm_min: 20,
+    metronome_bpm_max: 280,
     score_note_duration_line_enabled: true,
-    metronome_subdivision_options: [
-      { key: "quarter", label: "1/4 · Negra" },
-      { key: "eighth", label: "1/8 · Corchea" }
-    ]
   });
   assert.equal(element("pianoMetronomeEnabled").checked, true);
-  assert.equal(element("pianoMetronomeSubdivision").value, "eighth");
+  assert.equal(element("pianoMetronomeBpm").value, "142");
+  assert.equal(element("pianoMetronomeSync").disabled, false);
+  assert.equal(element("pianoMetronomeMode").textContent, "MANUAL");
   assert.equal(element("scoreNoteDurationLineToggleTransport").checked, true);
   assert.equal(element("scoreNoteDurationLineToggleEditor").checked, true);
   assert.equal(element("pianoCommands").hidden, false);
+  const setBpm = context.onPianoMetronomeBpmChange({ value: "181" });
+  respond({
+    ...playback,
+    metronome_enabled: true,
+    metronome_tempo_mode: "manual",
+    metronome_bpm: 181,
+    metronome_effective_bpm: 181,
+    metronome_bpm_min: 20,
+    metronome_bpm_max: 280
+  });
+  await setBpm;
+  assert.equal(requests.at(-1).body.action, "metronome_bpm");
+  assert.equal(requests.at(-1).body.value, 181);
+  const syncTempo = context.syncPianoMetronomeTempo();
+  respond({
+    ...playback,
+    metronome_enabled: true,
+    metronome_tempo_mode: "sync",
+    metronome_bpm: 181,
+    metronome_effective_bpm: 120,
+    metronome_bpm_min: 20,
+    metronome_bpm_max: 280
+  });
+  await syncTempo;
+  assert.equal(requests.at(-1).body.action, "metronome_sync");
+  assert.equal(element("pianoMetronomeBpm").value, "120");
+  assert.equal(element("pianoMetronomeSync").disabled, true);
+  assert.equal(element("pianoMetronomeMode").textContent, "SYNC");
   const durationLineOff = context.setScoreNoteDurationLineEnabled(false);
   respond({ settings: { score_note_duration_line_enabled: false } });
   await durationLineOff;

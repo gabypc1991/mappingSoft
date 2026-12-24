@@ -46,6 +46,9 @@ from piano.score_model import (
 
 class PianoSession:
     START_DELAY_SECONDS = 5.0
+    METRONOME_BPM_MIN = 20
+    METRONOME_BPM_MAX = 280
+    METRONOME_BPM_DEFAULT = DEFAULT_TEMPO
     METRONOME_NOTE_DURATION_SECONDS = 0.05
     METRONOME_NORMAL_PITCH = 105
     METRONOME_ACCENT_PITCH = 112
@@ -94,6 +97,9 @@ class PianoSession:
             "scores_count": 0,
             "sound_requested": False,
             "metronome_enabled": self.settings.metronome_enabled,
+            "metronome_tempo_mode": self.settings.metronome_tempo_mode,
+            "metronome_bpm": self.settings.metronome_bpm,
+            "metronome_effective_bpm": float(self.settings.metronome_bpm),
             "metronome_subdivision": self.settings.metronome_subdivision,
             "start_delay_remaining": 0.0,
             "score_symbol_size_offset_percent": self.settings.score_symbol_size_offset_percent,
@@ -781,6 +787,43 @@ class PianoSession:
                 self.settings.update(metronome_enabled=previous)
                 raise
 
+    @classmethod
+    def _clamp_metronome_bpm(cls, bpm):
+        try:
+            numeric = float(bpm)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("El BPM del metrónomo no es válido.")
+        if not math.isfinite(numeric):
+            raise ValueError("El BPM del metrónomo no es válido.")
+        return max(cls.METRONOME_BPM_MIN, min(cls.METRONOME_BPM_MAX, numeric))
+
+    @classmethod
+    def _normalize_metronome_bpm(cls, bpm):
+        return int(round(cls._clamp_metronome_bpm(bpm)))
+
+    @classmethod
+    def _normalize_metronome_tempo_mode(cls, mode):
+        return "manual" if str(mode or "").strip().lower() == "manual" else "sync"
+
+    def set_metronome_bpm(self, bpm):
+        normalized = self._normalize_metronome_bpm(bpm)
+        with self._lock:
+            self.settings.update(
+                metronome_bpm=normalized,
+                metronome_tempo_mode="manual"
+            )
+
+    def sync_metronome_tempo(self):
+        with self._lock:
+            current_bpm = self._current_tempo_unlocked(self.engine.current_time())
+            if current_bpm is None:
+                current_bpm = self.settings.metronome_bpm
+            normalized = self._normalize_metronome_bpm(current_bpm)
+            self.settings.update(
+                metronome_tempo_mode="sync",
+                metronome_bpm=normalized
+            )
+
     def set_metronome_subdivision(self, subdivision):
         key = str(subdivision or "").strip()
         if key not in self.METRONOME_SUBDIVISION_MAP:
@@ -888,16 +931,32 @@ class PianoSession:
         signature = score.get("time_signature") if score is not None else (4, 4)
         return max(1e-6, float(beats_per_measure(signature)))
 
+    def _metronome_effective_bpm_unlocked(self, timeline_seconds):
+        mode = self._normalize_metronome_tempo_mode(self.settings.metronome_tempo_mode)
+        manual_bpm = self._normalize_metronome_bpm(self.settings.metronome_bpm)
+        if mode == "manual":
+            return float(manual_bpm)
+        synced_bpm = self._current_tempo_unlocked(timeline_seconds)
+        if synced_bpm is None:
+            return float(manual_bpm)
+        return float(self._clamp_metronome_bpm(synced_bpm))
+
     def _metronome_note_for_time_unlocked(self, timeline_seconds, volume_scale):
         if timeline_seconds is None or timeline_seconds < 0:
             return None
-        subdivision = self.settings.metronome_subdivision
-        step_beats = self.METRONOME_SUBDIVISION_MAP.get(subdivision)
-        if step_beats is None:
-            return None
-        beat_value, tempo = self._timeline_beat_and_tempo_unlocked(timeline_seconds)
-        if beat_value is None or tempo is None:
-            return None
+        step_beats = 1.0
+        tempo_mode = self._normalize_metronome_tempo_mode(
+            self.settings.metronome_tempo_mode
+        )
+        if tempo_mode == "manual":
+            tempo = self._metronome_effective_bpm_unlocked(timeline_seconds)
+            beat_value = float(timeline_seconds) * (tempo / 60.0)
+        else:
+            beat_value, tempo = self._timeline_beat_and_tempo_unlocked(timeline_seconds)
+            if beat_value is None or tempo is None:
+                tempo = self._metronome_effective_bpm_unlocked(timeline_seconds)
+                beat_value = float(timeline_seconds) * (tempo / 60.0)
+        tempo = float(self._clamp_metronome_bpm(tempo))
         seconds_per_beat = 60.0 / max(20.0, tempo)
         tick_index = int(math.floor((beat_value + 1e-9) / step_beats))
         tick_beat = tick_index * step_beats
@@ -1315,6 +1374,7 @@ class PianoSession:
 
     def _state_meta_unlocked(self):
         self._resolve_delayed_start_unlocked()
+        timeline_seconds = self.engine.current_time()
         score = self._active_score()
         source_name = ""
         if self.source_mode == "score" and score is not None:
@@ -1330,6 +1390,15 @@ class PianoSession:
             "scores_count": len(self.scores),
             "sound_requested": self.settings.sound_enabled,
             "metronome_enabled": self.settings.metronome_enabled,
+            "metronome_tempo_mode": self._normalize_metronome_tempo_mode(
+                self.settings.metronome_tempo_mode
+            ),
+            "metronome_bpm": self._normalize_metronome_bpm(
+                self.settings.metronome_bpm
+            ),
+            "metronome_effective_bpm": self._metronome_effective_bpm_unlocked(
+                timeline_seconds
+            ),
             "metronome_subdivision": self.settings.metronome_subdivision,
             "start_delay_remaining": self._start_delay_remaining_unlocked(),
             "keyboard_entry_zone_eighths": self.settings.keyboard_entry_zone_eighths,
@@ -1349,6 +1418,7 @@ class PianoSession:
         duration = self.engine.duration
         playing = self.engine.playing
         speed = self.engine.speed
+        metronome_effective_bpm = float(self._normalize_metronome_bpm(self.settings.metronome_bpm))
         meta = None
 
         if self._lock.acquire(blocking=False):
@@ -1358,6 +1428,8 @@ class PianoSession:
                 duration = self.engine.duration
                 playing = self.engine.playing
                 speed = self.engine.speed
+                metronome_effective_bpm = self._metronome_effective_bpm_unlocked(position)
+                meta["metronome_effective_bpm"] = metronome_effective_bpm
                 self._state_meta_cache = meta
             finally:
                 self._lock.release()
@@ -1365,6 +1437,14 @@ class PianoSession:
             meta = dict(self._state_meta_cache)
             highlight = meta.get("score_highlight_colors", {})
             meta["score_highlight_colors"] = dict(highlight)
+            metronome_effective_bpm = float(
+                meta.get(
+                    "metronome_effective_bpm",
+                    self._normalize_metronome_bpm(
+                        meta.get("metronome_bpm", self.settings.metronome_bpm)
+                    )
+                )
+            )
 
         audio_error = self.audio.error
         return {
@@ -1375,6 +1455,17 @@ class PianoSession:
             "speed": speed,
             "sound_enabled": bool(meta.get("sound_requested")) and not audio_error,
             "metronome_enabled": bool(meta.get("metronome_enabled")),
+            "metronome_tempo_mode": self._normalize_metronome_tempo_mode(
+                meta.get("metronome_tempo_mode", self.settings.metronome_tempo_mode)
+            ),
+            "metronome_bpm": self._normalize_metronome_bpm(
+                meta.get("metronome_bpm", self.settings.metronome_bpm)
+            ),
+            "metronome_effective_bpm": float(
+                self._normalize_metronome_bpm(metronome_effective_bpm)
+            ),
+            "metronome_bpm_min": self.METRONOME_BPM_MIN,
+            "metronome_bpm_max": self.METRONOME_BPM_MAX,
             "metronome_subdivision": str(
                 meta.get("metronome_subdivision", self.settings.metronome_subdivision)
             ),

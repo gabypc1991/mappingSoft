@@ -299,6 +299,8 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             "audio_volume_percent": 999,
             "audio_output_name": 123,
             "metronome_enabled": "si",
+            "metronome_tempo_mode": "otro",
+            "metronome_bpm": 999,
             "metronome_subdivision": "invalid",
             "score_note_duration_line_enabled": "si",
             "manual_hands": {"60": "left", "128": "right", "bad": "left"},
@@ -317,6 +319,8 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         self.assertEqual(settings.audio_volume_percent, 100.0)
         self.assertEqual(settings.audio_output_name, "")
         self.assertFalse(settings.metronome_enabled)
+        self.assertEqual(settings.metronome_tempo_mode, "sync")
+        self.assertEqual(settings.metronome_bpm, 280)
         self.assertEqual(settings.metronome_subdivision, "quarter")
         self.assertFalse(settings.score_note_duration_line_enabled)
         self.assertEqual(settings.manual_hands, {"60": "left"})
@@ -583,6 +587,11 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         self.assertEqual(state["keyboard_entry_zone_eighths"], 6)
         self.assertAlmostEqual(state["score_symbol_size_offset_percent"], 12.3, places=6)
         self.assertTrue(state["score_note_duration_line_enabled"])
+        self.assertEqual(state["metronome_tempo_mode"], "sync")
+        self.assertEqual(state["metronome_bpm"], 120)
+        self.assertEqual(state["metronome_bpm_min"], 20)
+        self.assertEqual(state["metronome_bpm_max"], 280)
+        self.assertEqual(state["metronome_effective_bpm"], 120.0)
         self.assertIn("start_delay_remaining", state)
         self.assertGreaterEqual(state["start_delay_remaining"], 0.0)
 
@@ -598,7 +607,8 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         session.settings.update(
             sound_enabled=False,
             metronome_enabled=True,
-            metronome_subdivision="quarter",
+            metronome_tempo_mode="manual",
+            metronome_bpm=240,
             audio_muted=False,
             audio_volume_percent=100.0
         )
@@ -630,12 +640,45 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
         session.settings.update(
             sound_enabled=False,
             metronome_enabled=True,
-            metronome_subdivision="quarter",
+            metronome_tempo_mode="sync",
+            metronome_bpm=120,
             audio_muted=False,
             audio_volume_percent=100.0
         )
         snapshot = session._audio_snapshot()
         self.assertTrue(any(note.track == -1000 for note in snapshot))
+
+    def test_metronome_manual_bpm_ignores_song_tempo_until_sync(self):
+        session = PianoSession()
+        session.source_mode = "score"
+        session.scores = [default_score("Manual")]
+        session.active_score_id = session.scores[0]["id"]
+        session.scores[0]["tempo"] = 60
+        session.engine = SimpleNamespace(
+            current_time=lambda: 0.26,
+            playing=True,
+            speed=1.0,
+            duration=10.0
+        )
+        session.settings.update(
+            sound_enabled=False,
+            metronome_enabled=True,
+            metronome_tempo_mode="sync",
+            metronome_bpm=120,
+            audio_muted=False,
+            audio_volume_percent=100.0
+        )
+        sync_snapshot = session._audio_snapshot()
+        self.assertFalse(any(note.track == -1000 for note in sync_snapshot))
+
+        session.set_metronome_bpm(240)
+        manual_snapshot = session._audio_snapshot()
+        self.assertTrue(any(note.track == -1000 for note in manual_snapshot))
+        self.assertEqual(session.settings.metronome_tempo_mode, "manual")
+
+        session.sync_metronome_tempo()
+        self.assertEqual(session.settings.metronome_tempo_mode, "sync")
+        self.assertEqual(session.settings.metronome_bpm, 60)
 
     def test_countdown_keeps_initial_start_pitches_lit(self):
         session = PianoSession()
@@ -1336,11 +1379,20 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             None, [], {"action": "invalid"}, {"action": "seek", "value": -1},
             {"action": "seek", "value": 4}, {"action": "seek", "value": True},
             {"action": "speed", "value": 3}, {"action": "sound", "value": "yes"},
-            {"action": "speed", "value": float("nan")}
+            {"action": "speed", "value": float("nan")},
+            {"action": "metronome_bpm", "value": 10},
+            {"action": "metronome_bpm", "value": "120"}
         ):
             response = client.post("/api/piano", json=payload)
             self.assertEqual(response.status_code, 400, payload)
             self.assertIn("error", response.json)
+        response = client.post("/api/piano", json={"action": "metronome_bpm", "value": 144})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["metronome_tempo_mode"], "manual")
+        self.assertEqual(response.json["metronome_bpm"], 144)
+        response = client.post("/api/piano", json={"action": "metronome_sync"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["metronome_tempo_mode"], "sync")
         response = client.post("/api/piano", json={"action": "seek", "value": 1.5})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["position"], 1.5)
@@ -1615,7 +1667,8 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
                 "settings": {
                     "sound_enabled": False,
                     "metronome_enabled": True,
-                    "metronome_subdivision": "eighth",
+                    "metronome_tempo_mode": "manual",
+                    "metronome_bpm": 138,
                     "audio_muted": True,
                     "audio_volume_percent": 45,
                     "audio_output_name": "Mi salida",
@@ -1646,7 +1699,8 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
             self.assertEqual(mapper.piano_session.settings.right_color, "#654321")
             self.assertFalse(mapper.piano_session.settings.sound_enabled)
             self.assertTrue(mapper.piano_session.settings.metronome_enabled)
-            self.assertEqual(mapper.piano_session.settings.metronome_subdivision, "eighth")
+            self.assertEqual(mapper.piano_session.settings.metronome_tempo_mode, "manual")
+            self.assertEqual(mapper.piano_session.settings.metronome_bpm, 138)
             self.assertTrue(mapper.piano_session.settings.audio_muted)
             self.assertEqual(mapper.piano_session.settings.audio_volume_percent, 45.0)
             self.assertEqual(mapper.piano_session.settings.audio_output_name, "Mi salida")
@@ -1803,11 +1857,17 @@ class PianoSettingsAndSessionTests(unittest.TestCase):
                 self.assertTrue(PianoSession(directory).settings.sound_enabled)
                 mapper.piano_command("metronome_enabled", True)
                 self.assertTrue(PianoSession(directory).settings.metronome_enabled)
-                mapper.piano_command("metronome_subdivision", "eighth_triplet")
+                mapper.piano_command("metronome_bpm", 176)
                 self.assertEqual(
-                    PianoSession(directory).settings.metronome_subdivision,
-                    "eighth_triplet"
+                    PianoSession(directory).settings.metronome_bpm,
+                    176
                 )
+                mapper.piano_command("metronome_sync")
+                self.assertEqual(
+                    PianoSession(directory).settings.metronome_tempo_mode,
+                    "sync"
+                )
+                self.assertEqual(PianoSession(directory).settings.metronome_bpm, 120)
                 mapper.piano_command("sound", False)
                 self.assertFalse(PianoSession(directory).settings.sound_enabled)
             with patch.object(session.audio, "start", side_effect=RuntimeError("Sin dispositivo")):

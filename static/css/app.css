@@ -440,6 +440,30 @@ body {
   white-space: nowrap;
 }
 
+.btn-emoji-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1rem;
+  line-height: 1.05;
+}
+
+.btn-emoji-stack-icon {
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.btn-emoji-stack-text {
+  font-size: 0.66rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.toolbar-btn.btn-emoji-stack .btn-emoji-stack-text {
+  font-size: 0.72rem;
+}
+
 .piano-commands {
   padding: 0.55rem;
   background: rgba(8, 15, 26, 0.75);
@@ -554,6 +578,10 @@ body.web-layout-vertical.sidebar-collapsed .stage-wrap {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.45rem;
+}
+
+.piano-metronome-bpm-input {
+  width: 5.2rem;
 }
 
 #pianoSpeed {
