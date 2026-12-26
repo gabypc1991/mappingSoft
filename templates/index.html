@@ -10,7 +10,7 @@
     integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
     crossorigin="anonymous"
   >
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=20261223-2253">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}?v=20261225-1248">
 </head>
 <body>
   <div id="appBanner" class="app-banner" hidden role="status" aria-live="polite">
@@ -151,9 +151,29 @@
         <img id="stream" src="/stream/editor" alt="Preview">
         <canvas id="overlay"></canvas>
         <div id="scoreExecutionViewer" class="score-execution-viewer" hidden>
+          <div class="score-exec-floating-actions">
+            <button
+              id="scoreExecFullscreenToggle"
+              class="btn btn-outline-light btn-sm"
+              type="button"
+              onclick="toggleScoreExecFullscreenMode()"
+              aria-pressed="false"
+              title="Pantalla completa"
+              aria-label="Pantalla completa"
+            >⛶</button>
+          </div>
           <div class="score-exec-toolbar">
             <div class="d-flex flex-wrap gap-2 align-items-center">
               <strong>Vista de partitura 🎼</strong>
+              <button
+                id="scoreExecImmersiveToggle"
+                class="btn btn-outline-light btn-sm"
+                type="button"
+                onclick="toggleScoreExecImmersiveMode()"
+                aria-pressed="false"
+                title="Activar modo inmersivo"
+                aria-label="Activar modo inmersivo"
+              >🖥️ Inmersivo</button>
               <button class="btn btn-outline-light btn-sm" onclick="previewScorePages(-2)" title="Retroceder páginas">◀◀</button>
               <button class="btn btn-outline-light btn-sm" onclick="previewScorePages(2)" title="Avanzar páginas">▶▶</button>
               <span id="scoreExecPageInfo" class="badge text-bg-secondary">Páginas -</span>
@@ -208,7 +228,7 @@
           <div id="scoreExecMessage" class="score-exec-message" role="status"></div>
         </div>
       </section>
-      <section class="main-transport-panel">
+      <section id="mainTransportPanel" class="main-transport-panel">
         <button
           type="button"
           class="main-transport-toggle"
@@ -221,15 +241,43 @@
           <section id="pianoCommands" class="piano-commands" hidden aria-label="Comandos MIDI">
             <div class="d-flex flex-wrap gap-2 align-items-center">
               <strong>MIDI</strong>
-              <span id="pianoSource" class="badge text-bg-secondary">Sin fuente</span>
-              <button class="btn btn-success btn-sm" onclick="pianoCommand('play')" title="Play" aria-label="Play">▶️</button>
+              <span id="pianoSource" class="badge text-bg-secondary transport-immersive-hide">Sin fuente</span>
+              <button class="btn btn-success btn-sm" onclick="pianoCommand('play')" title="Play (reproducción única)" aria-label="Play reproducción única">▶️1️⃣</button>
+              <button id="pianoPlayRepeatButton" class="btn btn-outline-warning btn-sm" onclick="pianoCommand('play_repeat')" title="Play con repetición automática" aria-label="Play con repetición automática" aria-pressed="false">▶️🔁</button>
               <button class="btn btn-secondary btn-sm" onclick="pianoCommand('pause')" title="Pausa" aria-label="Pausa">⏸️</button>
               <button class="btn btn-secondary btn-sm" onclick="pianoCommand('stop')" title="Detener" aria-label="Detener">⏹️</button>
               <button class="btn btn-info btn-sm" onclick="pianoCommand('restart')" title="Reiniciar" aria-label="Reiniciar">⏮️</button>
-              <label>Velocidad <input id="pianoSpeed" type="number" min="0.25" max="2" step="0.05" value="1" onchange="pianoCommand('speed', Number(this.value))"></label>
-              <label><input id="pianoSound" type="checkbox" onchange="pianoCommand('sound', this.checked)"> Sonido</label>
               <button
-                class="btn btn-outline-light btn-sm"
+                id="scoreExecImmersiveToggleTransport"
+                class="btn btn-outline-light btn-sm score-exec-immersive-only"
+                type="button"
+                onclick="toggleScoreExecImmersiveMode()"
+                title="Salir modo inmersivo"
+                aria-label="Salir modo inmersivo"
+              >🗕</button>
+              <label class="mb-0">
+                <select
+                  id="pianoSpeed"
+                  class="form-select form-select-sm d-inline-block"
+                  onchange="pianoCommand('speed', Number(this.value))"
+                  title="Velocidad MIDI"
+                  aria-label="Velocidad MIDI"
+                >
+                  <option value="0.25">0.25</option>
+                  <option value="0.5">0.5</option>
+                  <option value="0.75">0.75</option>
+                  <option value="1" selected>1</option>
+                  <option value="1.25">1.25</option>
+                  <option value="1.5">1.5</option>
+                  <option value="1.75">1.75</option>
+                  <option value="2">2</option>
+                  <option value="2.25">2.25</option>
+                  <option value="2.5">2.5</option>
+                </select>
+              </label>
+              <label class="transport-immersive-hide"><input id="pianoSound" type="checkbox" onchange="pianoCommand('sound', this.checked)"> Sonido</label>
+              <button
+                class="btn btn-outline-light btn-sm transport-immersive-hide"
                 type="button"
                 onclick="openPianoSettingsAtTab('audio')"
                 title="Ajustes de audio"
@@ -259,8 +307,7 @@
                     title="Volver a sincronizar con el tempo de la canción"
                     aria-label="Sincronizar tempo del metrónomo"
                   >Sync 🎵</button>
-                  <span id="pianoMetronomeMode" class="badge text-bg-secondary">SYNC</span>
-                  <label class="d-inline-flex align-items-center gap-1">
+                  <label class="d-inline-flex align-items-center gap-1 transport-immersive-hide">
                     <input id="scoreNoteDurationLineToggleTransport" type="checkbox" onchange="onScoreNoteDurationLineToggleChange(this.checked)">
                     <span>🎵🕰️</span>
                   </label>
@@ -279,9 +326,9 @@
               <span id="scoreAutoPulseStatus" class="badge text-bg-secondary" hidden>Auto 🔄 en espera</span>
               -->              
             </div>
-            <input id="pianoPosition" type="range" min="0" max="1" step="0.01" value="0" aria-label="Posición temporal MIDI">
-            <div id="pianoTime"></div>
-            <div id="pianoError" class="text-warning" role="status"></div>
+            <input id="pianoPosition" class="transport-immersive-hide" type="range" min="0" max="1" step="0.01" value="0" aria-label="Posición temporal MIDI">
+            <div id="pianoTime" class="transport-immersive-hide"></div>
+            <div id="pianoError" class="text-warning transport-immersive-hide" role="status"></div>
           </section>
         </div>
       </section>
@@ -299,11 +346,25 @@
           <div class="mb-2 d-flex gap-2">
             <button class="btn btn-success btn-sm btn-emoji-stack" onclick="createScore()"><span class="btn-emoji-stack-icon">🎼</span><span class="btn-emoji-stack-text">Crear</span></button>
             <button class="btn btn-outline-success btn-sm btn-emoji-stack" onclick="openScoreFromMidiModal()"><span class="btn-emoji-stack-icon">🔊</span><span class="btn-emoji-stack-text">Transcribir</span></button>
+            <button class="btn btn-outline-success btn-sm btn-emoji-stack" onclick="triggerScoreMusicXmlImport()"><span class="btn-emoji-stack-icon">📥</span><span class="btn-emoji-stack-text">MusicXML</span></button>
             <button class="btn btn-outline-info btn-sm btn-emoji-stack" onclick="useSelectedScore()"><span class="btn-emoji-stack-icon">✅</span><span class="btn-emoji-stack-text">Usar</span></button>
+            <button class="btn btn-outline-light btn-sm btn-emoji-stack" onclick="renameSelectedScore()"><span class="btn-emoji-stack-icon">🏷️</span><span class="btn-emoji-stack-text">Renombrar</span></button>
             <button class="btn btn-outline-light btn-sm btn-emoji-stack" onclick="editSelectedScore()"><span class="btn-emoji-stack-icon">✏️</span><span class="btn-emoji-stack-text">Editar</span></button>
             <button class="btn btn-outline-danger btn-sm btn-emoji-stack" onclick="deleteSelectedScore()"><span class="btn-emoji-stack-icon">🗑️</span><span class="btn-emoji-stack-text">Borrar</span></button>
           </div>
           <select id="scoreList" class="form-select form-select-sm" size="10"></select>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="scoreCatalogLoadingModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-sm modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-secondary">
+        <div class="modal-body py-4">
+          <div class="progress" role="progressbar" aria-label="Cargando partituras" aria-valuemin="0" aria-valuemax="100">
+            <div class="progress-bar progress-bar-striped progress-bar-animated bg-info" style="width: 100%" aria-valuenow="100"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -338,7 +399,7 @@
   </div>
 
   <div class="modal fade" id="scoreEditorModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable score-editor-modal-dialog">
       <div class="modal-content bg-dark text-light border-secondary score-editor-modal">
         <div class="modal-header border-secondary">
           <h5 class="modal-title">Editor de partitura</h5>
@@ -373,6 +434,7 @@
               </div>
             </label>
             <button class="btn btn-outline-light btn-sm btn-emoji-stack" onclick="applyScoreHeader()"><span class="btn-emoji-stack-icon">✅</span><span class="btn-emoji-stack-text">Aplicar</span></button>
+            <input id="scoreMusicXmlUploadInput" type="file" accept=".musicxml,.xml,.mxl" hidden onchange="uploadScoreMusicXml()">            
             <div class="score-exec-control-group">
               <span class="score-exec-control-title">Tamaño símbolos</span>
               <div class="score-exec-control-actions">
@@ -423,8 +485,88 @@
     </div>
   </div>
 
+  <div class="modal fade" id="scoreMusicXmlImportModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-secondary">
+        <div class="modal-header border-secondary">
+          <h5 class="modal-title">Importando MusicXML</h5>
+          <button
+            id="scoreMusicXmlImportHeaderClose"
+            type="button"
+            class="btn-close btn-close-white"
+            data-bs-dismiss="modal"
+            aria-label="Cerrar"
+            hidden
+          ></button>
+        </div>
+        <div class="modal-body">
+          <div id="scoreMusicXmlImportStatusText" class="small text-light mb-2">Preparando importación MusicXML...</div>
+          <div id="scoreMusicXmlUploadProgress" class="mb-2" aria-live="polite">
+            <div id="scoreMusicXmlUploadProgressText" class="small text-light mb-1">Subiendo archivo MusicXML...</div>
+            <div class="progress" role="progressbar" aria-label="Progreso de importación MusicXML" aria-valuemin="0" aria-valuemax="100">
+              <div id="scoreMusicXmlUploadProgressBar" class="progress-bar bg-info text-dark" style="width: 0%" aria-valuenow="0">0%</div>
+            </div>
+          </div>
+          <div id="scoreMusicXmlImportError" class="alert alert-danger py-2 px-3 mb-0" hidden></div>
+        </div>
+        <div class="modal-footer border-secondary">
+          <button
+            id="scoreMusicXmlImportCancelButton"
+            type="button"
+            class="btn btn-outline-warning btn-sm btn-emoji-stack"
+            onclick="cancelScoreMusicXmlImport()"
+          ><span class="btn-emoji-stack-icon">🛑</span><span class="btn-emoji-stack-text">Cancelar</span></button>
+          <button
+            id="scoreMusicXmlImportCloseButton"
+            type="button"
+            class="btn btn-outline-secondary btn-sm btn-emoji-stack"
+            data-bs-dismiss="modal"
+            hidden
+          ><span class="btn-emoji-stack-icon">❌</span><span class="btn-emoji-stack-text">Cerrar</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="uploadTaskModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-secondary">
+        <div class="modal-header border-secondary">
+          <h5 id="uploadTaskModalTitle" class="modal-title">Importando archivo</h5>
+          <button
+            id="uploadTaskHeaderClose"
+            type="button"
+            class="btn-close btn-close-white"
+            data-bs-dismiss="modal"
+            aria-label="Cerrar"
+            hidden
+          ></button>
+        </div>
+        <div class="modal-body">
+          <div id="uploadTaskStatusText" class="small text-light mb-2">Preparando importación...</div>
+          <div id="uploadTaskProgress" class="mb-2" aria-live="polite">
+            <div id="uploadTaskProgressText" class="small text-light mb-1">Subiendo archivo...</div>
+            <div class="progress" role="progressbar" aria-label="Progreso de carga de archivo" aria-valuemin="0" aria-valuemax="100">
+              <div id="uploadTaskProgressBar" class="progress-bar bg-info text-dark" style="width: 0%" aria-valuenow="0">0%</div>
+            </div>
+          </div>
+          <div id="uploadTaskError" class="alert alert-danger py-2 px-3 mb-0" hidden></div>
+        </div>
+        <div class="modal-footer border-secondary">
+          <button
+            id="uploadTaskCloseButton"
+            type="button"
+            class="btn btn-outline-secondary btn-sm btn-emoji-stack"
+            data-bs-dismiss="modal"
+            hidden
+          ><span class="btn-emoji-stack-icon">❌</span><span class="btn-emoji-stack-text">Cerrar</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal fade" id="scoreStaffEditorModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable score-staff-editor-modal-dialog">
       <div class="modal-content bg-dark text-light border-secondary score-editor-modal">
         <div class="modal-header border-secondary">
           <h5 id="scoreStaffEditorTitle" class="modal-title">Editor de renglón</h5>
@@ -449,14 +591,53 @@
             <button id="scoreStaffMappingPreviewToggle" class="btn btn-outline-light btn-sm" onclick="toggleScoreStaffMappingPreview()" title="Ver nota en mapping">🎵👁</button>
             <button class="btn btn-outline-secondary btn-sm" onclick="closeScoreStaffEditor()" title="Cerrar editor">➜]</button>
           </div>
-          <canvas
-            id="scoreStaffCanvas"
-            class="score-canvas score-staff-canvas"
-            onclick="onScoreStaffCanvasClick(event)"
-            onmousemove="onScoreStaffCanvasMove(event)"
-            oncontextmenu="return onScoreStaffCanvasContextMenu(event)"
-          ></canvas>
-          <div class="small text-warning mt-2">Agregar: click izquierdo. Eliminar: botón Eliminar o click derecho. Flip nota: botón Flip y click en nota. Alteración: en modo Agregar, click sobre una nota existente para aplicar Natural/Bemol/Sostenido.</div>
+          <div class="score-staff-canvas-wrap">
+            <canvas
+              id="scoreStaffCanvas"
+              class="score-canvas score-staff-canvas"
+              onclick="onScoreStaffCanvasClick(event)"
+              onmousemove="onScoreStaffCanvasMove(event)"
+              oncontextmenu="return onScoreStaffCanvasContextMenu(event)"
+            ></canvas>
+            <div id="scoreStaffTouchControls" class="score-staff-touch-controls" aria-label="Controles táctiles de cursor">
+              <button
+                type="button"
+                class="score-staff-touch-btn score-staff-touch-btn-up"
+                onclick="moveScoreStaffGuideDirection('up')"
+                title="Mover cursor arriba (1 paso)"
+                aria-label="Mover cursor arriba"
+              >↑</button>
+              <button
+                type="button"
+                class="score-staff-touch-btn score-staff-touch-btn-left"
+                onclick="moveScoreStaffGuideDirection('left')"
+                title="Mover cursor a la izquierda (1 beat)"
+                aria-label="Mover cursor a la izquierda"
+              >←</button>
+              <button
+                type="button"
+                class="score-staff-touch-btn score-staff-touch-btn-center"
+                onclick="applyScoreStaffGuidePrimaryAction()"
+                title="Aplicar acción en cursor (click izquierdo)"
+                aria-label="Aplicar acción en cursor"
+              >✅</button>
+              <button
+                type="button"
+                class="score-staff-touch-btn score-staff-touch-btn-right"
+                onclick="moveScoreStaffGuideDirection('right')"
+                title="Mover cursor a la derecha (1 beat)"
+                aria-label="Mover cursor a la derecha"
+              >→</button>
+              <button
+                type="button"
+                class="score-staff-touch-btn score-staff-touch-btn-down"
+                onclick="moveScoreStaffGuideDirection('down')"
+                title="Mover cursor abajo (1 paso)"
+                aria-label="Mover cursor abajo"
+              >↓</button>
+            </div>
+          </div>
+          <div class="small text-warning mt-2">Agregar: click izquierdo. Eliminar: botón Eliminar o click derecho. Flip nota: botón Flip y click en nota. Alteración: en modo Agregar, click sobre una nota existente para aplicar Natural/Bemol/Sostenido. En dispositivos táctiles puedes mover el cursor con la cruceta (1 beat / 1 paso) y usar ✅ para aplicar.</div>
         </div>
       </div>
     </div>
@@ -521,12 +702,6 @@
             <button class="btn btn-outline-light btn-sm btn-emoji-stack" onclick="renameSelectedMidi()"><span class="btn-emoji-stack-icon">🏷️</span><span class="btn-emoji-stack-text">Renombrar</span></button>
             <button class="btn btn-outline-danger btn-sm btn-emoji-stack" onclick="deleteSelectedMidi()"><span class="btn-emoji-stack-icon">🗑️</span><span class="btn-emoji-stack-text">Borrar</span></button>
           </div>
-          <div id="midiUploadProgress" class="mb-2" hidden aria-live="polite">
-            <div id="midiUploadProgressText" class="small text-light mb-1">📤 Subiendo archivo...</div>
-            <div class="progress" role="progressbar" aria-label="Progreso de carga MIDI" aria-valuemin="0" aria-valuemax="100">
-              <div id="midiUploadProgressBar" class="progress-bar bg-info text-dark" style="width: 0%" aria-valuenow="0">0%</div>
-            </div>
-          </div>
           <select id="midiList" class="form-select form-select-sm" size="10"></select>
         </div>
       </div>
@@ -581,9 +756,13 @@
                     <label>Izquierda anticipación <input id="pianoColorLeft" type="color"></label>
                     <label>Izquierda próxima <input id="pianoColorLeftUpcoming" type="color"></label>
                     <label>Izquierda activa <input id="pianoColorLeftActive" type="color"></label>
+                    <label>Izquierda próxima negra <input id="pianoColorLeftBlackUpcoming" type="color"></label>
+                    <label>Izquierda activa negra <input id="pianoColorLeftBlackActive" type="color"></label>
                     <label>Derecha anticipación <input id="pianoColorRight" type="color"></label>
                     <label>Derecha próxima <input id="pianoColorRightUpcoming" type="color"></label>
                     <label>Derecha activa <input id="pianoColorRightActive" type="color"></label>
+                    <label>Derecha próxima negra <input id="pianoColorRightBlackUpcoming" type="color"></label>
+                    <label>Derecha activa negra <input id="pianoColorRightBlackActive" type="color"></label>
                     <label>Nota incorrecta <input id="pianoColorIncorrect" type="color"></label>
                   </div>
                 </section>
@@ -628,6 +807,9 @@
                         <option value="6">6/8</option>
                         <option value="7">7/8</option>
                       </select>
+                    </label>
+                    <label>Separación mínima entre próximas notas (px)
+                      <input id="pianoUpcomingSegmentGapPixels" type="number" min="0" max="12" step="1" class="form-control form-control-sm">
                     </label>
                     <label>Separación entre notas
                       <input id="pianoNoteSpacing" type="number" min="0.1" max="4" step="0.1" class="form-control form-control-sm">
@@ -768,12 +950,6 @@
             <li class="nav-item" role="presentation"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#galleryImages" type="button">Imágenes</button></li>
             <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#galleryAnimations" type="button">Animaciones</button></li>
           </ul>
-          <div id="galleryUploadProgress" class="mt-2" hidden aria-live="polite">
-            <div id="galleryUploadProgressText" class="small text-light mb-1">📤 Subiendo archivo...</div>
-            <div class="progress" role="progressbar" aria-label="Progreso de carga de galería" aria-valuemin="0" aria-valuemax="100">
-              <div id="galleryUploadProgressBar" class="progress-bar bg-info text-dark" style="width: 0%" aria-valuenow="0">0%</div>
-            </div>
-          </div>
           <div class="tab-content h-100">
             <div class="tab-pane fade show active h-100" id="galleryImages"><div id="galleryImageGrid" class="gallery-grid"></div></div>
             <div class="tab-pane fade h-100" id="galleryAnimations"><div id="galleryAnimationGrid" class="gallery-grid"></div></div>
@@ -791,6 +967,6 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
-  <script src="{{ url_for('static', filename='js/app.js') }}?v=20261224-1352"></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}?v=20261225-1248"></script>
 </body>
 </html>

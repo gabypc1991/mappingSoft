@@ -11,9 +11,13 @@ class PianoSettingsDialog:
         ("left_color", "Izquierda: anticipación"),
         ("left_upcoming_color", "Izquierda: próxima"),
         ("left_active_color", "Izquierda: activa"),
+        ("left_black_upcoming_color", "Izquierda: próxima negra"),
+        ("left_black_active_color", "Izquierda: activa negra"),
         ("right_color", "Derecha: anticipación"),
         ("right_upcoming_color", "Derecha: próxima"),
         ("right_active_color", "Derecha: activa"),
+        ("right_black_upcoming_color", "Derecha: próxima negra"),
+        ("right_black_active_color", "Derecha: activa negra"),
         ("incorrect_color", "Nota incorrecta")
     )
 
@@ -393,6 +397,18 @@ class PianoSettingsDialog:
             values=tuple(f"{step}/8" for step in range(1, 8)),
             state="readonly",
             width=14
+        ).grid(row=row, column=1, sticky="w", padx=6, pady=4)
+        row += 1
+        self._label(parent, "Separación mínima próximas notas (px):", row)
+        self.upcoming_segment_gap_var = tk.IntVar(
+            value=int(getattr(self.settings, "keyboard_upcoming_segment_gap_pixels", 1))
+        )
+        ttk.Spinbox(
+            parent,
+            from_=0,
+            to=12,
+            textvariable=self.upcoming_segment_gap_var,
+            width=12
         ).grid(row=row, column=1, sticky="w", padx=6, pady=4)
 
     def _build_mapping_tab(self, parent):
@@ -929,6 +945,7 @@ class PianoSettingsDialog:
                 keyboard_semitone_offset=int(self.keyboard_semitone_offset_var.get()),
                 anticipation_orientation=self.orientation_var.get(),
                 keyboard_entry_zone_eighths=int(self.entry_zone_var.get().split("/", 1)[0]),
+                keyboard_upcoming_segment_gap_pixels=int(self.upcoming_segment_gap_var.get()),
                 **{
                     key: variable.get()
                     for key, variable in self.anticipation_vars.items()

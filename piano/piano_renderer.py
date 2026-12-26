@@ -50,8 +50,18 @@ def hand_for_pitch(settings, pitch):
     return settings.manual_hands.get(str(pitch), default)
 
 
-def hand_state_color(settings, hand, state):
+def hand_state_color(settings, hand, state, pitch=None, use_black_key_variant=False):
     side = "left" if hand == "left" else "right"
+    if (
+        use_black_key_variant
+        and pitch is not None
+        and int(pitch) % 12 in BLACK_NOTES
+        and state in ("upcoming", "active")
+    ):
+        black_key = f"{side}_black_{state}_color"
+        color = getattr(settings, black_key, None)
+        if isinstance(color, str):
+            return hex_to_bgr(color)
     return hex_to_bgr(getattr(settings, f"{side}_{state}_color"))
 
 
@@ -161,7 +171,9 @@ def render_keyboard(
 
     active = set()
     active_progress = {}
-    upcoming_progress = {}
+    active_remaining = {}
+    upcoming_windows = {}
+    upcoming_full = set()
     highlighted = {
         int(pitch)
         for pitch in (highlight_pitches or ())
@@ -169,11 +181,22 @@ def render_keyboard(
     }
     upcoming_seconds = keyboard_upcoming_seconds(settings)
     progressive_fill = bool(getattr(settings, "keyboard_progressive_upcoming_fill", True))
+    try:
+        minimum_gap_pixels = int(
+            getattr(settings, "keyboard_upcoming_segment_gap_pixels", 1)
+        )
+    except (TypeError, ValueError):
+        minimum_gap_pixels = 1
+    minimum_gap_pixels = max(0, min(12, minimum_gap_pixels))
+    filtered_notes = []
     for note in notes:
         if selected_tracks is not None and note.track not in selected_tracks:
             continue
         if note.pitch < low or note.pitch > high:
             continue
+        filtered_notes.append(note)
+
+    for note in filtered_notes:
         if note.start <= now < note.end:
             active.add(note.pitch)
             remaining = max(0.0, note.end - now)
@@ -187,15 +210,23 @@ def render_keyboard(
             previous = active_progress.get(note.pitch, 0.0)
             if progress > previous:
                 active_progress[note.pitch] = progress
-        elif now < note.start <= now + upcoming_seconds:
-            if progressive_fill:
-                progress = 1.0 - ((note.start - now) / upcoming_seconds)
-                progress = max(0.0, min(1.0, progress))
-            else:
-                progress = 1.0
-            previous = upcoming_progress.get(note.pitch, 0.0)
-            if progress > previous:
-                upcoming_progress[note.pitch] = progress
+            previous_remaining = active_remaining.get(note.pitch, 0.0)
+            if remaining > previous_remaining:
+                active_remaining[note.pitch] = remaining
+
+    for note in filtered_notes:
+        if note.start <= now:
+            continue
+        horizon = max(upcoming_seconds, active_remaining.get(note.pitch, 0.0))
+        if note.start > now + horizon:
+            continue
+        if progressive_fill:
+            entry = upcoming_windows.setdefault(note.pitch, {"horizon": horizon, "notes": []})
+            if horizon > entry["horizon"]:
+                entry["horizon"] = horizon
+            entry["notes"].append((note.start, note.end))
+        else:
+            upcoming_full.add(note.pitch)
 
     border = (85, 85, 85)
     highlight_fill_alpha = 0.45
@@ -205,15 +236,102 @@ def render_keyboard(
         if progress is None:
             return None, 0.0
         return (
-            hand_state_color(settings, hand_for_pitch(settings, pitch), "active"),
+            hand_state_color(
+                settings,
+                hand_for_pitch(settings, pitch),
+                "active",
+                pitch=pitch,
+                use_black_key_variant=True
+            ),
             progress
         )
 
-    def note_upcoming_fill(pitch):
-        progress = upcoming_progress.get(pitch)
-        if progress is None or pitch in active:
-            return None, 0.0
-        return hand_state_color(settings, hand_for_pitch(settings, pitch), "upcoming"), progress
+    def note_upcoming_segments(pitch, key_extent, clip_bottom):
+        if key_extent <= 0 or clip_bottom < 0:
+            return []
+        max_row = min(key_extent - 1, clip_bottom)
+        if max_row < 0:
+            return []
+        if not progressive_fill:
+            if pitch in upcoming_full:
+                return [(0, max_row)]
+            return []
+
+        window = upcoming_windows.get(pitch)
+        if not window:
+            return []
+
+        horizon = max(1e-6, float(window.get("horizon", upcoming_seconds)))
+        events = sorted(window.get("notes", ()), key=lambda item: item[0])
+        if not events:
+            return []
+
+        segments = []
+        next_bottom_limit = max_row
+        row_scale = max(1, key_extent - 1)
+
+        for start_time, end_time in events:
+            if next_bottom_limit < 0:
+                break
+            clamped_start = min(float(start_time), now + horizon)
+            clamped_end = min(max(float(end_time), clamped_start), now + horizon)
+            start_progress = 1.0 - ((clamped_start - now) / horizon)
+            end_progress = 1.0 - ((clamped_end - now) / horizon)
+            start_progress = max(0.0, min(1.0, start_progress))
+            end_progress = max(0.0, min(1.0, end_progress))
+            raw_bottom = int(round(start_progress * row_scale))
+            raw_top = int(round(end_progress * row_scale))
+            if raw_bottom < raw_top:
+                raw_top, raw_bottom = raw_bottom, raw_top
+            raw_bottom = min(raw_bottom, next_bottom_limit)
+            raw_top = min(raw_top, raw_bottom)
+            segment_height = max(1, raw_bottom - raw_top + 1)
+            top = max(0, raw_bottom - segment_height + 1)
+            bottom = min(next_bottom_limit, top + segment_height - 1)
+            if bottom < top:
+                continue
+            segments.append((top, bottom))
+            next_bottom_limit = top - (minimum_gap_pixels + 1)
+
+        return sorted(segments, key=lambda item: item[0])
+
+    def draw_upcoming_segments(
+        pitch,
+        x0,
+        x1,
+        key_extent,
+        clip_bottom,
+        y_offset=0,
+        invert_vertical=False
+    ):
+        segments = note_upcoming_segments(pitch, key_extent, clip_bottom)
+        if not segments:
+            return
+        if invert_vertical:
+            max_index = key_extent - 1
+            segments = [
+                (max_index - bottom, max_index - top)
+                for top, bottom in segments
+            ]
+        color = hand_state_color(
+            settings,
+            hand_for_pitch(settings, pitch),
+            "upcoming",
+            pitch=pitch,
+            use_black_key_variant=True
+        )
+        for top, bottom in segments:
+            draw_top = max(0, top)
+            draw_bottom = min(key_extent - 1, clip_bottom, bottom)
+            if draw_bottom < draw_top:
+                continue
+            cv2.rectangle(
+                image,
+                (x0, y_offset + draw_top),
+                (x1, y_offset + draw_bottom),
+                color,
+                -1
+            )
 
     def draw_highlight(pitch, x0, y0, x1, y1):
         if x1 <= x0 or y1 <= y0:
@@ -246,17 +364,20 @@ def render_keyboard(
             (240, 240, 240) if show_keys else (0, 0, 0),
             -1
         )
+        key_extent = height
         active_fill, active_fill_progress = note_active_fill(pitch)
+        active_top = key_extent
+        upcoming_segments = note_upcoming_segments(pitch, key_extent, key_extent - 1)
         if active_fill is not None:
-            fill_height = max(1, int(round(height * active_fill_progress)))
-            fill_height = min(height, fill_height)
-            fill_top = max(0, height - fill_height)
-            cv2.rectangle(image, (draw_x0, fill_top), (draw_x1, height - 1), active_fill, -1)
-        upcoming_fill, progress = note_upcoming_fill(pitch)
-        if upcoming_fill is not None:
-            fill_height = max(1, int(round(height * progress)))
-            fill_height = min(height, fill_height)
-            cv2.rectangle(image, (draw_x0, 0), (draw_x1, fill_height - 1), upcoming_fill, -1)
+            fill_height = max(1, int(round(key_extent * active_fill_progress)))
+            fill_height = min(key_extent, fill_height)
+            active_top = max(0, key_extent - fill_height)
+            if upcoming_segments:
+                lowest_upcoming = max(bottom for _, bottom in upcoming_segments)
+                active_top = max(active_top, lowest_upcoming + 1)
+            active_top = min(active_top, key_extent - 1)
+            cv2.rectangle(image, (draw_x0, active_top), (draw_x1, key_extent - 1), active_fill, -1)
+        draw_upcoming_segments(pitch, draw_x0, draw_x1, key_extent, active_top - 1)
         if pitch in highlighted:
             draw_highlight(pitch, draw_x0, 0, draw_x1, height - 1)
         if show_keys:
@@ -311,18 +432,27 @@ def render_keyboard(
             (20, 20, 20) if show_keys else (0, 0, 0),
             -1
         )
+        key_extent = key_height + 1
         active_fill, active_fill_progress = note_active_fill(pitch)
+        active_top = key_extent
         if active_fill is not None:
-            key_extent = key_height + 1
             fill_height = max(1, int(round(key_extent * active_fill_progress)))
             fill_height = min(key_extent, fill_height)
-            fill_top = max(0, key_extent - fill_height)
-            cv2.rectangle(image, (draw_x0, fill_top), (draw_x1, key_height), active_fill, -1)
-        upcoming_fill, progress = note_upcoming_fill(pitch)
-        if upcoming_fill is not None:
-            fill_height = max(1, int(round((key_height + 1) * progress)))
-            fill_height = min(key_height + 1, fill_height)
-            cv2.rectangle(image, (draw_x0, 0), (draw_x1, fill_height - 1), upcoming_fill, -1)
+            active_top = max(0, key_extent - fill_height)
+            active_top = min(active_top, key_extent - 1)
+            cv2.rectangle(image, (draw_x0, active_top), (draw_x1, key_height), active_fill, -1)
+        upcoming_y_offset = key_height + 1
+        upcoming_key_extent = height - upcoming_y_offset
+        if upcoming_key_extent > 0:
+            draw_upcoming_segments(
+                pitch,
+                draw_x0,
+                draw_x1,
+                upcoming_key_extent,
+                upcoming_key_extent - 1,
+                y_offset=upcoming_y_offset,
+                invert_vertical=False
+            )
         if pitch in highlighted:
             draw_highlight(pitch, draw_x0, 0, draw_x1, key_height)
         if show_keys:

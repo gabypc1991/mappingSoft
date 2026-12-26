@@ -27,10 +27,15 @@ DEFAULT_SETTINGS = {
     "right_upcoming_color": "#a8dcff",
     "left_active_color": "#ff6b00",
     "right_active_color": "#0066ff",
+    "left_black_upcoming_color": "#ffd28a",
+    "right_black_upcoming_color": "#a8dcff",
+    "left_black_active_color": "#ff6b00",
+    "right_black_active_color": "#0066ff",
     "incorrect_color": "#ff5555",
     "anticipation_seconds": 5.0,
     "anticipation_scale": 1.0,
     "keyboard_entry_zone_eighths": 4,
+    "keyboard_upcoming_segment_gap_pixels": 1,
     "white_key_width_offset_percent": 0.0,
     "black_key_width_offset_percent": 0.0,
     "keyboard_progressive_upcoming_fill": True,
@@ -56,6 +61,16 @@ class PianoSettings:
                     key = f"{hand}_{state}_color"
                     if key not in source:
                         self.data[key] = source[legacy]
+        for hand, state in (
+            ("left", "upcoming"),
+            ("right", "upcoming"),
+            ("left", "active"),
+            ("right", "active")
+        ):
+            black_key = f"{hand}_black_{state}_color"
+            fallback_key = f"{hand}_{state}_color"
+            if black_key not in source:
+                self.data[black_key] = self.data[fallback_key]
         self.sanitize()
 
     def sanitize(self):
@@ -86,6 +101,7 @@ class PianoSettings:
         bounded_float("anticipation_seconds", 5.0, 0.25, 30.0)
         bounded_float("anticipation_scale", 1.0, 0.1, 5.0)
         bounded_int("keyboard_entry_zone_eighths", 4, 1, 7)
+        bounded_int("keyboard_upcoming_segment_gap_pixels", 1, 0, 12)
         bounded_float("white_key_width_offset_percent", 0.0, -50.0, 50.0)
         bounded_float("black_key_width_offset_percent", 0.0, -50.0, 50.0)
         bounded_float("note_spacing", 1.0, 0.1, 4.0)
@@ -160,6 +176,8 @@ class PianoSettings:
             "left_color", "right_color",
             "left_upcoming_color", "right_upcoming_color",
             "left_active_color", "right_active_color",
+            "left_black_upcoming_color", "right_black_upcoming_color",
+            "left_black_active_color", "right_black_active_color",
             "incorrect_color"
         ):
             default = DEFAULT_SETTINGS[key]

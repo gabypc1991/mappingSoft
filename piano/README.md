@@ -13,13 +13,17 @@ subida de archivos en Biblioteca MIDI y Galería muestra una barra de progreso
 temporal hasta completar (o fallar) la carga.
 
 También podés trabajar con **partituras del proyecto** desde el botón
-**Partituras…** (escritorio y web): crear, editar, usar o eliminar. Al usar una
+**Partituras…** (escritorio y web): crear, editar, **renombrar**, usar o eliminar. Al usar una
 partitura, pasa a ser la fuente activa de reproducción en lugar del archivo MIDI.
 Desde la web, el botón **Partitura MIDI** permite seleccionar un archivo de
 `assets/midi` e intentar generar una partitura nueva usando solo las pistas MIDI
 seleccionadas actualmente; también admite nombre opcional para la nueva
 partitura. La conversión estima y agrega silencios por pentagrama en los huecos
 entre notas (cuantizados a la rejilla rítmica), incluyendo acoples por compás.
+Desde el **Editor de partitura** web también se puede importar un archivo
+**MusicXML** (`.musicxml`, `.xml` o `.mxl`) para crear una partitura nueva en el
+proyecto. La importación soporta notas, silencios, acordes básicos, ligaduras
+(*ties*) y repetición simple por barra (expandida al convertir).
 La partitura creada queda activa para reproducción y se abre
 automáticamente en el editor.
 El editor web permite configurar claves por partitura (superior e inferior:
@@ -32,8 +36,11 @@ Cuando la fuente activa es una partitura y se entra en ejecución web, el panel
 principal muestra dos páginas en paralelo (o una en modo vertical) ocupando el
 ancho disponible, con scroll vertical independiente por hoja y navegación manual temporal
 (vista previa de 2 segundos). El panel de hojas es desplegable para administrar
-espacio en modos horizontal y vertical. Durante
-Play, el autoscroll solo sigue automáticamente la hoja activa (izquierda cuando
+espacio en modos horizontal y vertical.
+En tablets táctiles (aprox. 10–12"), la ejecución de partitura prioriza
+legibilidad de controles y pasa a vista de una sola página aunque el layout web
+siga en horizontal manual.
+Durante Play, el autoscroll solo sigue automáticamente la hoja activa (izquierda cuando
 hay dos hojas, o la única visible en modo vertical); la hoja derecha queda en
 control manual del usuario y se reinicia arriba cuando cambia de página. En
 la última página, esa hoja pasa a la izquierda y la derecha queda vacía para
@@ -47,6 +54,15 @@ ciclos separados para sostener la sincronización en tiempo real incluso en
 partituras largas. Mientras esta vista de partitura está visible, el stream
 MJPEG del panel web se detiene; al volver al modo espejo se reanuda
 automáticamente.
+La barra de partitura incluye un botón **Inmersivo** (no persistente): al activarlo
+oculta panel lateral y herramientas de partitura para dejar solo las hojas y un
+transporte MIDI flotante y anclado al borde inferior de la pantalla (en vertical
+y horizontal). Ese transporte inmersivo muestra
+controles mínimos (`▶️ ⏸️ ⏹️ ⏮️`, velocidad y bloque de metrónomo) y permite
+salir del modo con `🗕`. Además, la vista suma un botón flotante `⛶/🗗` (arriba a
+la derecha) para entrar/salir de pantalla completa manualmente; al entrar intenta
+activar Wake Lock para evitar apagado de pantalla y, si el navegador no lo
+soporta, muestra un banner corto informativo.
 Tanto en la ejecución web de partitura como en el editor de partitura hay
 controles `Símbolos -% / Reset / +%` para ajustar el tamaño de claves, notas y
 silencios en pasos de 1% (rango -50% a +50%). El mismo ajuste escala también
@@ -64,7 +80,8 @@ muestra solo para la nota activa; en edición se muestra para todas las notas
 (hoja principal y editor individual de renglón).
 
 Desde la web, el botón **Ajustes Piano** permite configurar colores (izquierda,
-derecha, próximas, activas e incorrecta), opciones de teclado/anticipación
+derecha, próximas, activas e incorrecta), incluyendo colores propios de
+teclas negras para próximas/activas por mano (izquierda/derecha), opciones de teclado/anticipación
 (rango, nomenclatura, etiquetas, zona de ingreso, escala, orientación y relleno
 progresivo en teclas próximas), compensación de afinación en semitonos
 (`keyboard_semitone_offset`, de -4 a +4; `+2` compensa un piano que suena +2
@@ -85,14 +102,21 @@ ejecución y se limpia al guardar o cerrar el panel de ajustes.
 - **Ejecución:** el teclado proyecta únicamente los colores de las notas activas
   y próximas sobre fondo negro, con colores propios para cada mano (izquierda y
   derecha tienen su color de nota próxima y de nota activa, también usados en la
-  anticipación). La nota próxima del teclado comienza a llenarse de arriba hacia
+  anticipación). Las teclas negras pueden usar colores propios para notas
+  próximas/activas por mano, tanto en teclado como en superficie de anticipación.
+  La nota próxima del teclado comienza a llenarse de arriba hacia
   abajo cuando su bloque entra en la zona configurada de la ventana de
   anticipación (1/8 a 7/8), y llega completa al instante de pulsación; las
-  teclas inactivas, bordes y textos se ocultan,
+  teclas negras dibujan esa anticipación en la franja inferior (zona de teclas
+  blancas), desde la base de la tecla negra hacia la base de la tecla blanca
+  y sin superponerse con la parte negra.
+  En esa franja se respeta el mismo ancho horizontal de la tecla negra.
+  Las teclas negras activas mantienen su relleno en la parte negra.
+  Las teclas inactivas, bordes y textos se ocultan,
   incluso en pausa. La anticipación también oculta sus textos y línea de guía.
-- **Comandos:** ▶️, ⏸️, ⏹️, ⏮️, velocidad de 0.25x a 2x y posición
+- **Comandos:** ▶️, ⏸️, ⏹️, ⏮️, velocidad de 0.25x a 2.5x y posición
   temporal están disponibles en el diálogo de ajustes, en una ventana no modal
-  durante la ejecución y en el editor web. El botón Piano permite reabrir la
+  durante la ejecución y en el editor web (combo con pasos de 0.25x). El botón Piano permite reabrir la
   ventana de comandos. Desplazar la posición actualiza la imagen durante Play o
   Pausa sin cambiar ese estado; llegar al final pausa la sesión. Detener vuelve
   al inicio sin salir del modo de ejecución.
@@ -117,7 +141,9 @@ ejecución y se limpia al guardar o cerrar el panel de ajustes.
   La lectura de estado para transporte web (tiempo/slider) prioriza reloj de
   reproducción aun cuando el render visual esté bajo carga.
   En la web, este transporte está debajo del panel principal de visualización
-  (stream/partitura) como bloque desplegable (abierto por defecto). Al abrir
+  (stream/partitura) como bloque desplegable (abierto por defecto); en modo
+  inmersivo de partitura pasa a mostrarse flotante sobre la parte inferior de
+  la hoja. Al abrir
   el panel web (o al abrir un proyecto desde **Proyectos**) con una fuente
   musical activa (MIDI o partitura), el arranque intenta entrar en ejecución y
   dejar la canción en pausa para empezar desde ese estado.

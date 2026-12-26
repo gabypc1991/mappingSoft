@@ -16,6 +16,7 @@ let galleryShape = "rectangle";
 let gallerySelection = null;
 let dragSyncInFlight = false;
 let dragSyncPending = false;
+let dragSyncPendingForce = false;
 let lastDragSyncAt = 0;
 let activePointerId = null;
 let longPressTimer = null;
@@ -41,8 +42,15 @@ let scoreAutoPulseTickRunning = false;
 let scoreAutoPulseEnabled = false;
 let scoreAutoPulseIntervalId = null;
 let mainTransportExpanded = true;
+let scoreExecImmersiveMode = false;
+let scoreExecFullscreenWakeLock = null;
+let scoreExecTransportHeightUpdateScheduled = false;
 let scoreLibraryModal = null;
+let scoreCatalogLoadingModal = null;
+let uploadTaskModal = null;
+let uploadTaskAutoCloseTimer = null;
 let scoreFromMidiModal = null;
+let scoreMusicXmlImportModal = null;
 let scoreEditorModal = null;
 let scoreStaffEditorModal = null;
 let scoreCatalog = null;
@@ -61,6 +69,7 @@ let scoreEditorPlaybackState = null;
 let scoreEditorPlaybackStateSyncAtMs = 0;
 let scoreEditorPlaybackPolling = false;
 let scoreEditorPlaybackDirty = false;
+let scoreEditorLocalDirty = false;
 let scoreEditorPlaybackSeekPending = null;
 let scoreEditorPlaybackSeekTimer = null;
 let scoreEditorPlaybackSeekInFlight = false;
@@ -95,7 +104,9 @@ const scoreSymbolCache = {};
 const scoreExecPageBufferCache = new Map();
 let midiCatalog = null;
 let midiSelectedPath = null;
-const uploadProgressHideTimers = { midi: null, gallery: null };
+const uploadProgressHideTimers = { midi: null, gallery: null, scoreMusicXml: null };
+let scoreMusicXmlImportXhr = null;
+let scoreMusicXmlImportRunning = false;
 let pianoSettingsModal = null;
 let pianoSettingsData = null;
 let pianoGlobalWidthOffsets = { white: 0, black: 0 };
@@ -113,6 +124,9 @@ let webLayoutMode = "horizontal";
 let verticalToolbarExpanded = true;
 let webStartupExecutionBootstrapDone = false;
 let webStartupExecutionBootstrapRunning = false;
+let scoreEditorExecutionRestorePending = false;
+let scoreEditorExecutionModeBeforePlayback = false;
+let scoreEditorExecutionRestoreInFlight = false;
 
 const LONG_PRESS_MS = 520;
 const LONG_PRESS_MOVE_THRESHOLD = 12;
@@ -239,6 +253,42 @@ function normalizeWebLayoutMode(value) {
 
 function isWebLayoutVertical() {
   return webLayoutMode === "vertical";
+}
+
+function shouldUseSinglePageScoreExecutionLayout(totalPages = 1) {
+  if (isWebLayoutVertical()) {
+    return true;
+  }
+  if (totalPages <= 1) {
+    return true;
+  }
+  if (typeof window === "undefined") {
+    return false;
+  }
+  const width = Math.max(
+    Number(window.innerWidth) || 0,
+    Number(
+      typeof document !== "undefined"
+      && document.documentElement
+      && document.documentElement.clientWidth
+    ) || 0
+  );
+  const height = Math.max(
+    Number(window.innerHeight) || 0,
+    Number(
+      typeof document !== "undefined"
+      && document.documentElement
+      && document.documentElement.clientHeight
+    ) || 0
+  );
+  const hasCoarsePointer = (
+    typeof window.matchMedia === "function"
+    && window.matchMedia("(pointer: coarse)").matches
+  );
+  if (!hasCoarsePointer) {
+    return false;
+  }
+  return width <= 1366 && height <= 1400;
 }
 
 function readUiStorage(key) {
@@ -420,28 +470,30 @@ function hideUploadProgressLater(kind, delayMs = 1000) {
   }, Math.max(0, Number(delayMs) || 0));
 }
 
-function uploadFormDataWithProgress(url, formData, kind) {
+function uploadFormDataWithProgress(url, formData, kind, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url, true);
 
     xhr.upload.addEventListener("progress", (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        const percent = (event.loaded / event.total) * 100;
-        setUploadProgress(kind, {
+      const progressOptions = event.lengthComputable && event.total > 0
+        ? {
           visible: true,
-          percent,
+          percent: (event.loaded / event.total) * 100,
           statusText: "Subiendo archivo...",
           variant: "info"
-        });
-      } else {
-        setUploadProgress(kind, {
+        }
+        : {
           visible: true,
           indeterminate: true,
           statusText: "Subiendo archivo...",
           variant: "info"
-        });
+        };
+      if (typeof onProgress === "function") {
+        onProgress(progressOptions);
+        return;
       }
+      setUploadProgress(kind, progressOptions);
     });
 
     xhr.onerror = () => {
@@ -475,6 +527,325 @@ function uploadFormDataWithProgress(url, formData, kind) {
 
       const error = new Error(
         (payload && payload.error) ? payload.error : "No se pudo subir el archivo."
+      );
+      error.payload = payload;
+      error.status = xhr.status;
+      reject(error);
+    };
+
+    xhr.send(formData);
+  });
+}
+
+function ensureScoreMusicXmlImportModal() {
+  const modalElement = document.getElementById("scoreMusicXmlImportModal");
+  if (!modalElement) {
+    return null;
+  }
+  if (!scoreMusicXmlImportModal) {
+    scoreMusicXmlImportModal = new bootstrap.Modal(modalElement, {
+      backdrop: "static",
+      keyboard: false
+    });
+  }
+  return modalElement;
+}
+
+function setScoreMusicXmlImportModalState(options = {}) {
+  const modalElement = ensureScoreMusicXmlImportModal();
+  if (!modalElement) {
+    return;
+  }
+
+  const statusText = document.getElementById("scoreMusicXmlImportStatusText");
+  const errorBox = document.getElementById("scoreMusicXmlImportError");
+  const cancelButton = document.getElementById("scoreMusicXmlImportCancelButton");
+  const closeButton = document.getElementById("scoreMusicXmlImportCloseButton");
+  const headerCloseButton = document.getElementById("scoreMusicXmlImportHeaderClose");
+
+  if (statusText) {
+    statusText.textContent = String(
+      options.statusText || "Preparando importación MusicXML..."
+    );
+  }
+
+  if (options.progressHidden === true) {
+    setUploadProgress("scoreMusicXml", { visible: false });
+  } else {
+    setUploadProgress("scoreMusicXml", {
+      visible: true,
+      indeterminate: options.indeterminate === true,
+      percent: options.percent,
+      statusText: options.progressText || options.statusText,
+      variant: options.variant || "info"
+    });
+  }
+
+  if (errorBox) {
+    if (options.errorMessage) {
+      errorBox.hidden = false;
+      errorBox.textContent = String(options.errorMessage);
+    } else {
+      errorBox.hidden = true;
+      errorBox.textContent = "";
+    }
+  }
+
+  const canCancel = options.canCancel === true;
+  if (cancelButton) {
+    cancelButton.hidden = !canCancel;
+    cancelButton.disabled = !canCancel;
+  }
+
+  const canClose = options.canClose === true;
+  if (closeButton) {
+    closeButton.hidden = !canClose;
+    closeButton.disabled = !canClose;
+  }
+  if (headerCloseButton) {
+    headerCloseButton.hidden = !canClose;
+  }
+}
+
+function openScoreMusicXmlImportModal() {
+  const modalElement = ensureScoreMusicXmlImportModal();
+  if (!modalElement || !scoreMusicXmlImportModal) {
+    return;
+  }
+  setScoreMusicXmlImportModalState({
+    statusText: "Preparando importación MusicXML...",
+    indeterminate: true,
+    progressText: "Preparando importación MusicXML...",
+    variant: "info",
+    errorMessage: "",
+    canCancel: false,
+    canClose: false
+  });
+  scoreMusicXmlImportModal.show();
+}
+
+function closeScoreMusicXmlImportModal() {
+  if (!scoreMusicXmlImportModal) {
+    return;
+  }
+  scoreMusicXmlImportModal.hide();
+}
+
+function ensureUploadTaskModal() {
+  const modalElement = document.getElementById("uploadTaskModal");
+  if (!modalElement) {
+    return null;
+  }
+  if (!uploadTaskModal) {
+    uploadTaskModal = new bootstrap.Modal(modalElement, {
+      backdrop: "static",
+      keyboard: false
+    });
+  }
+  return modalElement;
+}
+
+function setUploadTaskModalState(options = {}) {
+  const modalElement = ensureUploadTaskModal();
+  if (!modalElement) {
+    return;
+  }
+
+  const title = document.getElementById("uploadTaskModalTitle");
+  const statusText = document.getElementById("uploadTaskStatusText");
+  const progressText = document.getElementById("uploadTaskProgressText");
+  const progressBar = document.getElementById("uploadTaskProgressBar");
+  const errorBox = document.getElementById("uploadTaskError");
+  const closeButton = document.getElementById("uploadTaskCloseButton");
+  const headerCloseButton = document.getElementById("uploadTaskHeaderClose");
+
+  if (title) {
+    title.textContent = String(options.titleText || "Importando archivo");
+  }
+  if (statusText) {
+    statusText.textContent = String(options.statusText || "Preparando importación...");
+  }
+  if (progressText) {
+    progressText.textContent = String(options.progressText || options.statusText || "Subiendo archivo...");
+  }
+  if (progressBar) {
+    progressBar.className = "progress-bar";
+    const variant = String(options.variant || "info");
+    if (variant === "success") {
+      progressBar.classList.add("bg-success");
+    } else if (variant === "danger") {
+      progressBar.classList.add("bg-danger");
+    } else if (variant === "warning") {
+      progressBar.classList.add("bg-warning", "text-dark");
+    } else {
+      progressBar.classList.add("bg-info", "text-dark");
+    }
+
+    const indeterminate = options.indeterminate === true;
+    if (indeterminate) {
+      progressBar.classList.add("progress-bar-striped", "progress-bar-animated");
+      progressBar.style.width = "100%";
+      progressBar.setAttribute("aria-valuenow", "0");
+      progressBar.textContent = "…";
+    } else {
+      const numeric = Number(options.percent);
+      const percent = Number.isFinite(numeric)
+        ? Math.max(0, Math.min(100, numeric))
+        : 0;
+      progressBar.style.width = percent.toFixed(1) + "%";
+      progressBar.setAttribute("aria-valuenow", percent.toFixed(1));
+      progressBar.textContent = percent.toFixed(0) + "%";
+    }
+  }
+
+  if (errorBox) {
+    if (options.errorMessage) {
+      errorBox.hidden = false;
+      errorBox.textContent = String(options.errorMessage);
+    } else {
+      errorBox.hidden = true;
+      errorBox.textContent = "";
+    }
+  }
+
+  const canClose = options.canClose === true;
+  if (closeButton) {
+    closeButton.hidden = !canClose;
+    closeButton.disabled = !canClose;
+  }
+  if (headerCloseButton) {
+    headerCloseButton.hidden = !canClose;
+  }
+}
+
+function openUploadTaskModal(options = {}) {
+  const modalElement = ensureUploadTaskModal();
+  if (!modalElement || !uploadTaskModal) {
+    return;
+  }
+  if (uploadTaskAutoCloseTimer !== null) {
+    clearTimeout(uploadTaskAutoCloseTimer);
+    uploadTaskAutoCloseTimer = null;
+  }
+  setUploadTaskModalState({
+    titleText: options.titleText || "Importando archivo",
+    statusText: options.statusText || "Preparando importación...",
+    progressText: options.progressText || options.statusText || "Preparando importación...",
+    indeterminate: options.indeterminate !== false,
+    variant: options.variant || "info",
+    errorMessage: "",
+    canClose: false
+  });
+  uploadTaskModal.show();
+}
+
+function closeUploadTaskModal() {
+  if (uploadTaskAutoCloseTimer !== null) {
+    clearTimeout(uploadTaskAutoCloseTimer);
+    uploadTaskAutoCloseTimer = null;
+  }
+  if (!uploadTaskModal) {
+    return;
+  }
+  uploadTaskModal.hide();
+}
+
+function scheduleUploadTaskModalAutoClose(delayMs = 800) {
+  if (uploadTaskAutoCloseTimer !== null) {
+    clearTimeout(uploadTaskAutoCloseTimer);
+  }
+  uploadTaskAutoCloseTimer = setTimeout(() => {
+    uploadTaskAutoCloseTimer = null;
+    closeUploadTaskModal();
+  }, Math.max(0, Number(delayMs) || 0));
+}
+
+function cancelScoreMusicXmlImport() {
+  if (!scoreMusicXmlImportRunning || !scoreMusicXmlImportXhr) {
+    return;
+  }
+  scoreMusicXmlImportXhr.abort();
+}
+
+function uploadScoreMusicXmlWithProgress(formData) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    scoreMusicXmlImportXhr = xhr;
+    xhr.open("POST", "/api/scores/import-musicxml", true);
+
+    xhr.upload.addEventListener("progress", (event) => {
+      if (!scoreMusicXmlImportRunning) {
+        return;
+      }
+      if (event.lengthComputable && event.total > 0) {
+        const percent = (event.loaded / event.total) * 100;
+        setScoreMusicXmlImportModalState({
+          statusText: "Subiendo archivo MusicXML...",
+          progressText: "Subiendo archivo MusicXML...",
+          percent,
+          variant: "info",
+          canCancel: true,
+          canClose: false
+        });
+      } else {
+        setScoreMusicXmlImportModalState({
+          statusText: "Subiendo archivo MusicXML...",
+          indeterminate: true,
+          progressText: "Subiendo archivo MusicXML...",
+          variant: "info",
+          canCancel: true,
+          canClose: false
+        });
+      }
+    });
+
+    xhr.upload.addEventListener("loadend", () => {
+      if (!scoreMusicXmlImportRunning) {
+        return;
+      }
+      setScoreMusicXmlImportModalState({
+        statusText: "Convirtiendo y guardando partitura...",
+        indeterminate: true,
+        progressText: "Convirtiendo y guardando partitura...",
+        variant: "info",
+        canCancel: true,
+        canClose: false
+      });
+    });
+
+    xhr.onerror = () => {
+      reject(new Error("Error de red durante la importación MusicXML."));
+    };
+
+    xhr.onabort = () => {
+      const error = new Error("Importación MusicXML cancelada.");
+      error.canceled = true;
+      reject(error);
+    };
+
+    xhr.onload = () => {
+      const raw = typeof xhr.responseText === "string" ? xhr.responseText : "";
+      let payload = {};
+      if (raw.trim()) {
+        try {
+          payload = JSON.parse(raw);
+        } catch {
+          const snippet = raw.replace(/\s+/g, " ").trim().slice(0, 180);
+          const details = snippet ? " Respuesta: " + snippet : "";
+          reject(new Error(
+            "Respuesta JSON inválida en /api/scores/import-musicxml (HTTP " + xhr.status + ")." + details
+          ));
+          return;
+        }
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(payload);
+        return;
+      }
+
+      const error = new Error(
+        (payload && payload.error) ? payload.error : "No se pudo importar el archivo MusicXML."
       );
       error.payload = payload;
       error.status = xhr.status;
@@ -560,8 +931,8 @@ function initializeSidePanels() {
   setSidebarCollapsed(false);
 }
 
-function toggleMainTransport() {
-  mainTransportExpanded = !mainTransportExpanded;
+function setMainTransportExpanded(expanded) {
+  mainTransportExpanded = Boolean(expanded);
   const body = document.getElementById("mainTransportBody");
   const toggle = document.getElementById("mainTransportToggle");
   if (body) {
@@ -570,6 +941,11 @@ function toggleMainTransport() {
   if (toggle) {
     toggle.setAttribute("aria-expanded", mainTransportExpanded ? "true" : "false");
   }
+  requestScoreExecTransportHeightUpdate();
+}
+
+function toggleMainTransport() {
+  setMainTransportExpanded(!mainTransportExpanded);
 }
 
 async function apiWithProjectGuard(url, opts = {}) {
@@ -1399,6 +1775,11 @@ async function syncDraggedFacePoints(force) {
     return;
   }
 
+  const scene = currentScene();
+  if (!scene || !Array.isArray(scene.faces) || selectedFace >= scene.faces.length) {
+    return;
+  }
+
   const now = Date.now();
   if (!force && now - lastDragSyncAt < 60) {
     return;
@@ -1406,6 +1787,9 @@ async function syncDraggedFacePoints(force) {
 
   if (dragSyncInFlight) {
     dragSyncPending = true;
+    if (force) {
+      dragSyncPendingForce = true;
+    }
     return;
   }
 
@@ -1418,16 +1802,32 @@ async function syncDraggedFacePoints(force) {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ points: currentScene().faces[selectedFace].points })
+        body: JSON.stringify({
+          points: scene.faces[selectedFace].points,
+          commit: Boolean(force)
+        })
       }
     );
   } finally {
     dragSyncInFlight = false;
     if (dragSyncPending) {
+      const pendingForce = dragSyncPendingForce;
       dragSyncPending = false;
-      await syncDraggedFacePoints(true);
+      dragSyncPendingForce = false;
+      await syncDraggedFacePoints(pendingForce);
     }
   }
+}
+
+function isFaceDragInteractionActive() {
+  return Boolean(
+    activePointerId !== null
+    || dragging >= 0
+    || draggingFaceMove
+    || draggingFaceResize
+    || dragSyncInFlight
+    || dragSyncPending
+  );
 }
 
 canvas.addEventListener("contextmenu", (e) => {
@@ -1568,21 +1968,34 @@ async function openGallery(mode, shape = "rectangle") {
   if (mode === "replace" && menuFace < 0) {
     return;
   }
+  const finishOpeningLoading = startDeferredOpeningLoading("galleryModal");
+  let canOpenModal = false;
 
   galleryMode = mode;
   galleryShape = shape;
   gallerySelection = null;
-  setUploadProgress("gallery", { visible: false });
   document.getElementById("galleryUseButton").textContent = mode === "add"
     ? (shape === "circle" ? "+ Círculo" : "+ Cara")
     : "Usar";
   document.getElementById("galleryUploadButton").hidden = mode === "replace";
   document.getElementById("galleryDeleteButton").hidden = mode === "replace";
-  await loadGallery();
-  if (!galleryModal) {
-    galleryModal = new bootstrap.Modal(document.getElementById("galleryModal"));
+  try {
+    await loadGallery();
+    const galleryElement = document.getElementById("galleryModal");
+    if (!galleryModal) {
+      galleryModal = new bootstrap.Modal(galleryElement);
+    }
+    bindOpeningLoadingHideOnShown(galleryElement);
+    canOpenModal = true;
+  } catch (error) {
+    showBanner(error.message, "error");
+  } finally {
+    finishOpeningLoading();
   }
-  galleryModal.show();
+  if (canOpenModal) {
+    galleryModal.show();
+    hideScoreCatalogLoadingModal();
+  }
 }
 
 function renderGalleryItems(elementId, items) {
@@ -1618,29 +2031,57 @@ async function uploadGalleryItem() {
   const formData = new FormData();
   formData.append("file", file);
   try {
-    setUploadProgress("gallery", {
-      visible: true,
-      percent: 0,
-      statusText: "Preparando carga...",
+    openUploadTaskModal({
+      titleText: "Importando galería",
+      statusText: "Preparando importación de galería...",
+      progressText: "Preparando importación de galería...",
+      indeterminate: true,
       variant: "info"
     });
-    await uploadFormDataWithProgress("/api/gallery", formData, "gallery");
+    await uploadFormDataWithProgress(
+      "/api/gallery",
+      formData,
+      "gallery",
+      (progress) => {
+        setUploadTaskModalState({
+          titleText: "Importando galería",
+          statusText: "Subiendo archivo de galería...",
+          progressText: "Subiendo archivo de galería...",
+          indeterminate: progress.indeterminate === true,
+          percent: progress.percent,
+          variant: progress.variant || "info",
+          canClose: false
+        });
+      }
+    );
+    setUploadTaskModalState({
+      titleText: "Importando galería",
+      statusText: "Actualizando galería...",
+      progressText: "Actualizando galería...",
+      indeterminate: true,
+      variant: "info",
+      canClose: false
+    });
     await loadGallery();
-    setUploadProgress("gallery", {
-      visible: true,
+    setUploadTaskModalState({
+      titleText: "Importando galería",
+      statusText: "Galería importada correctamente.",
+      progressText: "Importación completada.",
       percent: 100,
-      statusText: "Carga completa.",
-      variant: "success"
+      variant: "success",
+      canClose: true
     });
-    hideUploadProgressLater("gallery", 1000);
+    scheduleUploadTaskModalAutoClose(800);
   } catch (error) {
-    setUploadProgress("gallery", {
-      visible: true,
+    setUploadTaskModalState({
+      titleText: "Importando galería",
+      statusText: "Error durante la importación de galería.",
+      progressText: "Error durante la importación de galería.",
       percent: 100,
-      statusText: "Error de carga.",
-      variant: "danger"
+      variant: "danger",
+      errorMessage: error.message || "No se pudo subir el archivo de galería.",
+      canClose: true
     });
-    hideUploadProgressLater("gallery", 2400);
     showBanner(error.message || "No se pudo subir el archivo de galería.", "error");
   } finally {
     input.value = "";
@@ -1703,6 +2144,7 @@ function hideScoreExecutionViewerImmediately() {
     left: { top: 0, atMs: 0 },
     right: { top: 0, atMs: 0 }
   };
+  resetScoreExecImmersiveMode();
 }
 
 async function releaseControl() {
@@ -1726,6 +2168,44 @@ async function executeAll() {
   setTimeout(() => { loadState().catch((error) => showBanner(error.message, "error")); }, 300);
 }
 
+function resetScoreEditorExecutionRestoreState() {
+  scoreEditorExecutionRestorePending = false;
+  scoreEditorExecutionModeBeforePlayback = false;
+}
+
+async function prepareScoreEditorPlaybackExecutionTransition() {
+  if (!state || typeof state.execution_mode !== "boolean") {
+    await loadState();
+  }
+  const executionWasActive = Boolean(state && state.execution_mode);
+  scoreEditorExecutionModeBeforePlayback = executionWasActive;
+  if (!executionWasActive) {
+    scoreEditorExecutionRestorePending = false;
+    return;
+  }
+  await apiWithProjectGuard("/api/control/exit", { method: "POST" });
+  await loadState();
+  scoreEditorExecutionRestorePending = true;
+}
+
+async function restoreScoreEditorExecutionStateIfNeeded() {
+  if (!scoreEditorExecutionRestorePending || !scoreEditorExecutionModeBeforePlayback) {
+    return false;
+  }
+  if (scoreEditorExecutionRestoreInFlight) {
+    return false;
+  }
+  scoreEditorExecutionRestoreInFlight = true;
+  try {
+    await apiWithProjectGuard("/api/control/execute-paused", { method: "POST" });
+    await loadState();
+    resetScoreEditorExecutionRestoreState();
+    return true;
+  } finally {
+    scoreEditorExecutionRestoreInFlight = false;
+  }
+}
+
 async function bootstrapExecutionPausedOnWebStartup(options = {}) {
   const force = options && options.force === true;
   if (force) {
@@ -1744,20 +2224,16 @@ async function bootstrapExecutionPausedOnWebStartup(options = {}) {
       webStartupExecutionBootstrapDone = true;
       return;
     }
-    if (!state.execution_mode) {
-      try {
-        await apiWithProjectGuard("/api/control/execute", { method: "POST" });
-      } catch (error) {
-        if (error && error.message === "project_required") {
-          webStartupExecutionBootstrapDone = true;
-          return;
-        }
+    try {
+      await apiWithProjectGuard("/api/control/execute-paused", { method: "POST" });
+    } catch (error) {
+      if (error && error.message === "project_required") {
         webStartupExecutionBootstrapDone = true;
         return;
       }
-      await loadState();
+      webStartupExecutionBootstrapDone = true;
+      return;
     }
-    await pianoCommand("pause");
     await loadState();
     webStartupExecutionBootstrapDone = true;
   } finally {
@@ -1902,18 +2378,27 @@ async function loadMidiLibrary() {
 }
 
 async function openMidiLibrary() {
+  const finishOpeningLoading = startDeferredOpeningLoading("midiLibraryModal");
+  let canOpenModal = false;
   try {
     await loadMidiLibrary();
-    setUploadProgress("midi", { visible: false });
+    const midiLibraryElement = document.getElementById("midiLibraryModal");
     if (!midiLibraryModal) {
-      midiLibraryModal = new bootstrap.Modal(document.getElementById("midiLibraryModal"));
+      midiLibraryModal = new bootstrap.Modal(midiLibraryElement);
       document.getElementById("midiList").addEventListener("change", (event) => {
         midiSelectedPath = event.target.value || null;
       });
     }
-    midiLibraryModal.show();
+    bindOpeningLoadingHideOnShown(midiLibraryElement);
+    canOpenModal = true;
   } catch (error) {
     showBanner(error.message, "error");
+  } finally {
+    finishOpeningLoading();
+  }
+  if (canOpenModal) {
+    midiLibraryModal.show();
+    hideScoreCatalogLoadingModal();
   }
 }
 
@@ -1949,6 +2434,8 @@ function renderScoreFromMidiList() {
 }
 
 async function openScoreFromMidiModal() {
+  const finishOpeningLoading = startDeferredOpeningLoading("scoreFromMidiModal");
+  let canOpenModal = false;
   try {
     await loadMidiLibrary();
     const items = (midiCatalog && midiCatalog.items) || [];
@@ -1956,8 +2443,9 @@ async function openScoreFromMidiModal() {
       showBanner("No hay archivos MIDI disponibles en el proyecto.", "warning");
       return;
     }
+    const scoreFromMidiElement = document.getElementById("scoreFromMidiModal");
     if (!scoreFromMidiModal) {
-      scoreFromMidiModal = new bootstrap.Modal(document.getElementById("scoreFromMidiModal"));
+      scoreFromMidiModal = new bootstrap.Modal(scoreFromMidiElement);
       document.getElementById("scoreFromMidiList").addEventListener("change", (event) => {
         scoreFromMidiSelectedPath = event.target.value || null;
         const nameInput = document.getElementById("scoreFromMidiName");
@@ -1967,14 +2455,21 @@ async function openScoreFromMidiModal() {
         }
       });
     }
+    bindOpeningLoadingHideOnShown(scoreFromMidiElement);
     const nameInput = document.getElementById("scoreFromMidiName");
     if (nameInput) {
       nameInput.value = "";
     }
     renderScoreFromMidiList();
-    scoreFromMidiModal.show();
+    canOpenModal = true;
   } catch (error) {
     showBanner(error.message, "error");
+  } finally {
+    finishOpeningLoading();
+  }
+  if (canOpenModal) {
+    scoreFromMidiModal.show();
+    hideScoreCatalogLoadingModal();
   }
 }
 
@@ -1998,33 +2493,61 @@ async function uploadMidiFile() {
   formData.append("file", file);
   formData.append("name", targetName);
   try {
-    setUploadProgress("midi", {
-      visible: true,
-      percent: 0,
-      statusText: "Preparando carga...",
+    openUploadTaskModal({
+      titleText: "Importando MIDI",
+      statusText: "Preparando importación MIDI...",
+      progressText: "Preparando importación MIDI...",
+      indeterminate: true,
       variant: "info"
     });
-    await uploadFormDataWithProgress("/api/midi", formData, "midi");
+    await uploadFormDataWithProgress(
+      "/api/midi",
+      formData,
+      "midi",
+      (progress) => {
+        setUploadTaskModalState({
+          titleText: "Importando MIDI",
+          statusText: "Subiendo archivo MIDI...",
+          progressText: "Subiendo archivo MIDI...",
+          indeterminate: progress.indeterminate === true,
+          percent: progress.percent,
+          variant: progress.variant || "info",
+          canClose: false
+        });
+      }
+    );
+    setUploadTaskModalState({
+      titleText: "Importando MIDI",
+      statusText: "Actualizando biblioteca MIDI...",
+      progressText: "Actualizando biblioteca MIDI...",
+      indeterminate: true,
+      variant: "info",
+      canClose: false
+    });
     await loadState();
     await loadMidiLibrary();
-    setUploadProgress("midi", {
-      visible: true,
+    setUploadTaskModalState({
+      titleText: "Importando MIDI",
+      statusText: "MIDI importado correctamente.",
+      progressText: "Importación completada.",
       percent: 100,
-      statusText: "Carga completa.",
-      variant: "success"
+      variant: "success",
+      canClose: true
     });
-    hideUploadProgressLater("midi", 1000);
+    scheduleUploadTaskModalAutoClose(800);
   } catch (error) {
     if (error && error.payload && error.payload.project_required) {
       openProjectsModal();
     }
-    setUploadProgress("midi", {
-      visible: true,
+    setUploadTaskModalState({
+      titleText: "Importando MIDI",
+      statusText: "Error durante la importación MIDI.",
+      progressText: "Error durante la importación MIDI.",
       percent: 100,
-      statusText: "Error de carga.",
-      variant: "danger"
+      variant: "danger",
+      errorMessage: error.message || "No se pudo importar el archivo MIDI.",
+      canClose: true
     });
-    hideUploadProgressLater("midi", 2400);
     showBanner(error.message || "No se pudo importar el archivo MIDI.", "error");
   } finally {
     input.value = "";
@@ -2450,9 +2973,13 @@ function buildPianoSettingsPayloadFromForm() {
       left_color: document.getElementById("pianoColorLeft").value,
       left_upcoming_color: document.getElementById("pianoColorLeftUpcoming").value,
       left_active_color: document.getElementById("pianoColorLeftActive").value,
+      left_black_upcoming_color: document.getElementById("pianoColorLeftBlackUpcoming").value,
+      left_black_active_color: document.getElementById("pianoColorLeftBlackActive").value,
       right_color: document.getElementById("pianoColorRight").value,
       right_upcoming_color: document.getElementById("pianoColorRightUpcoming").value,
       right_active_color: document.getElementById("pianoColorRightActive").value,
+      right_black_upcoming_color: document.getElementById("pianoColorRightBlackUpcoming").value,
+      right_black_active_color: document.getElementById("pianoColorRightBlackActive").value,
       incorrect_color: document.getElementById("pianoColorIncorrect").value,
       show_note_names: document.getElementById("pianoShowNames").checked,
       show_midi_numbers: document.getElementById("pianoShowMidiNumbers").checked,
@@ -2465,6 +2992,7 @@ function buildPianoSettingsPayloadFromForm() {
       anticipation_seconds: Number(document.getElementById("pianoAnticipationSeconds").value),
       anticipation_scale: Number(document.getElementById("pianoAnticipationScale").value),
       keyboard_entry_zone_eighths: Number(document.getElementById("pianoEntryZone").value),
+      keyboard_upcoming_segment_gap_pixels: Number(document.getElementById("pianoUpcomingSegmentGapPixels").value),
       white_key_width_offset_percent: Number(pianoGlobalWidthOffsets.white),
       black_key_width_offset_percent: Number(pianoGlobalWidthOffsets.black),
       key_widths: widthPatch,
@@ -2624,9 +3152,25 @@ function fillPianoSettingsForm(data) {
   document.getElementById("pianoColorLeft").value = safeColor(settings.left_color, "#ff9f43");
   document.getElementById("pianoColorLeftUpcoming").value = safeColor(settings.left_upcoming_color, "#ffd28a");
   document.getElementById("pianoColorLeftActive").value = safeColor(settings.left_active_color, "#ff6b00");
+  document.getElementById("pianoColorLeftBlackUpcoming").value = safeColor(
+    settings.left_black_upcoming_color,
+    safeColor(settings.left_upcoming_color, "#ffd28a")
+  );
+  document.getElementById("pianoColorLeftBlackActive").value = safeColor(
+    settings.left_black_active_color,
+    safeColor(settings.left_active_color, "#ff6b00")
+  );
   document.getElementById("pianoColorRight").value = safeColor(settings.right_color, "#3da5ff");
   document.getElementById("pianoColorRightUpcoming").value = safeColor(settings.right_upcoming_color, "#a8dcff");
   document.getElementById("pianoColorRightActive").value = safeColor(settings.right_active_color, "#0066ff");
+  document.getElementById("pianoColorRightBlackUpcoming").value = safeColor(
+    settings.right_black_upcoming_color,
+    safeColor(settings.right_upcoming_color, "#a8dcff")
+  );
+  document.getElementById("pianoColorRightBlackActive").value = safeColor(
+    settings.right_black_active_color,
+    safeColor(settings.right_active_color, "#0066ff")
+  );
   document.getElementById("pianoColorIncorrect").value = safeColor(settings.incorrect_color, "#ff5555");
   document.getElementById("pianoShowNames").checked = Boolean(settings.show_note_names);
   document.getElementById("pianoShowMidiNumbers").checked = Boolean(settings.show_midi_numbers);
@@ -2639,6 +3183,7 @@ function fillPianoSettingsForm(data) {
   document.getElementById("pianoAnticipationSeconds").value = Number(settings.anticipation_seconds ?? 5);
   document.getElementById("pianoAnticipationScale").value = Number(settings.anticipation_scale ?? 1);
   document.getElementById("pianoEntryZone").value = String(Number(settings.keyboard_entry_zone_eighths ?? 4));
+  document.getElementById("pianoUpcomingSegmentGapPixels").value = Number(settings.keyboard_upcoming_segment_gap_pixels ?? 1);
   pianoTransportEntryZoneEighths = sanitizePianoEntryZoneEighths(
     settings.keyboard_entry_zone_eighths ?? 4
   );
@@ -2673,11 +3218,14 @@ async function loadPianoSettings() {
 }
 
 async function openPianoSettings(tabName = "general") {
+  const finishOpeningLoading = startDeferredOpeningLoading("pianoSettingsModal");
+  let canOpenModal = false;
   try {
     await loadPianoSettings();
     if (!pianoSettingsModal) {
       const modalElement = document.getElementById("pianoSettingsModal");
       pianoSettingsModal = new bootstrap.Modal(modalElement);
+      bindOpeningLoadingHideOnShown(modalElement);
       document.getElementById("pianoSurfaceScene").addEventListener("change", refreshPianoSurfaceFaceOptions);
       document.getElementById("pianoAudioOutput").addEventListener("change", refreshPianoAudioOutputWarning);
       document.getElementById("pianoKeyboardMin").addEventListener("change", refreshPianoKeyWidthList);
@@ -2691,9 +3239,13 @@ async function openPianoSettings(tabName = "general") {
         "pianoColorLeft",
         "pianoColorLeftUpcoming",
         "pianoColorLeftActive",
+        "pianoColorLeftBlackUpcoming",
+        "pianoColorLeftBlackActive",
         "pianoColorRight",
         "pianoColorRightUpcoming",
         "pianoColorRightActive",
+        "pianoColorRightBlackUpcoming",
+        "pianoColorRightBlackActive",
         "pianoColorIncorrect",
         "pianoSoundEnabledSetting",
         "pianoAudioMuted",
@@ -2710,6 +3262,7 @@ async function openPianoSettings(tabName = "general") {
         "pianoAnticipationSeconds",
         "pianoAnticipationScale",
         "pianoEntryZone",
+        "pianoUpcomingSegmentGapPixels",
         "pianoNoteSpacing",
         "pianoIndicatorSize",
         "pianoOrientation"
@@ -2722,11 +3275,19 @@ async function openPianoSettings(tabName = "general") {
       modalElement.addEventListener("hidden.bs.modal", () => {
         restorePianoSettingsPreviewSnapshot().catch(() => {});
       });
+    } else {
+      bindOpeningLoadingHideOnShown(document.getElementById("pianoSettingsModal"));
     }
-    pianoSettingsModal.show();
-    activatePianoSettingsTab(tabName);
+    canOpenModal = true;
   } catch (error) {
     showBanner(error.message, "error");
+  } finally {
+    finishOpeningLoading();
+  }
+  if (canOpenModal) {
+    pianoSettingsModal.show();
+    hideScoreCatalogLoadingModal();
+    activatePianoSettingsTab(tabName);
   }
 }
 
@@ -2856,6 +3417,9 @@ window.addEventListener("resize", draw);
 initializeSidePanels();
 initializeWebLayoutMode();
 setInterval(() => {
+  if (isFaceDragInteractionActive()) {
+    return;
+  }
   loadState().catch((error) => showBanner("Error actualizando estado: " + error.message, "error"));
 }, 1500);
 bootstrapExecutionPausedOnWebStartup().catch((error) => showBanner(error.message, "error"));
@@ -3123,7 +3687,6 @@ function syncPianoMetronomeControls(data) {
   }
   const bpmInput = document.getElementById("pianoMetronomeBpm");
   const syncButton = document.getElementById("pianoMetronomeSync");
-  const modeBadge = document.getElementById("pianoMetronomeMode");
   const minBpm = clampPianoMetronomeBpm(data && data.metronome_bpm_min, 20, 280, 20);
   const maxBpm = clampPianoMetronomeBpm(data && data.metronome_bpm_max, minBpm, 280, 280);
   const manualBpm = clampPianoMetronomeBpm(data && data.metronome_bpm, minBpm, maxBpm, 120);
@@ -3146,13 +3709,6 @@ function syncPianoMetronomeControls(data) {
 
   if (syncButton) {
     syncButton.disabled = mode === "sync";
-  }
-
-  if (modeBadge) {
-    modeBadge.textContent = mode === "sync" ? "SYNC" : "MANUAL";
-    modeBadge.className = mode === "sync"
-      ? "badge text-bg-info"
-      : "badge text-bg-secondary";
   }
 }
 
@@ -3192,6 +3748,19 @@ async function syncPianoMetronomeTempo() {
   }
 }
 
+function normalizedPianoSpeedValue(rawValue, fallback = 1) {
+  const numeric = Number(rawValue);
+  const safe = Number.isFinite(numeric) ? numeric : Number(fallback);
+  const bounded = Math.max(0.25, Math.min(2.5, Number.isFinite(safe) ? safe : 1));
+  const steps = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5];
+  return steps.reduce((closest, candidate) => {
+    if (Math.abs(candidate - bounded) < Math.abs(closest - bounded)) {
+      return candidate;
+    }
+    return closest;
+  }, 1);
+}
+
 function syncPianoControls(data) {
   if (!data) return;
   pianoState = data;
@@ -3216,10 +3785,13 @@ function syncPianoControls(data) {
   const sourceTag = document.getElementById("pianoSource");
   const sourceName = data.source_name ? data.source_name : "Sin fuente";
   sourceTag.textContent = (data.source_mode === "score" ? "Partitura: " : "MIDI: ") + sourceName;
+  syncPianoRepeatButton(data);
   const slider = document.getElementById("pianoPosition");
   slider.max = Math.max(data.duration, 0.01);
   const speed = document.getElementById("pianoSpeed");
-  if (document.activeElement !== speed) speed.value = data.speed;
+  if (speed && document.activeElement !== speed) {
+    speed.value = String(normalizedPianoSpeedValue(data.speed, 1));
+  }
   document.getElementById("pianoSound").checked = data.sound_enabled;
   syncPianoMetronomeControls(data);
   document.getElementById("pianoError").textContent = data.error || pianoCommandError;
@@ -3238,6 +3810,24 @@ function syncPianoControls(data) {
   }
   refreshScoreEditorPlaybackUi();
   updateScoreExecutionViewer();
+}
+
+function syncPianoRepeatButton(data) {
+  const repeatButton = document.getElementById("pianoPlayRepeatButton");
+  if (!repeatButton) {
+    return;
+  }
+  const enabled = Boolean(data && data.repeat_enabled);
+  if (repeatButton.classList && typeof repeatButton.classList.toggle === "function") {
+    repeatButton.classList.toggle("btn-warning", enabled);
+    repeatButton.classList.toggle("btn-outline-warning", !enabled);
+  }
+  const label = enabled
+    ? "Repetición automática activa"
+    : "Play con repetición automática";
+  repeatButton.setAttribute("aria-pressed", enabled ? "true" : "false");
+  repeatButton.setAttribute("title", label);
+  repeatButton.setAttribute("aria-label", label);
 }
 
 function effectivePianoPositionSeconds() {
@@ -3329,7 +3919,7 @@ async function pianoCommand(action, value) {
     if (!response.ok) throw new Error(data.error || "Error en comando MIDI.");
     pianoCommandError = "";
     syncPianoControls(data);
-    if (action === "play" || action === "restart") {
+    if (action === "play" || action === "restart" || action === "play_repeat") {
       await loadState();
     }
     return data;
@@ -3460,8 +4050,53 @@ function refreshScoreEditorPlaybackUi() {
   }
 }
 
-function markScoreEditorPlaybackDirty() {
+function markScoreEditorPlaybackDirty(markLocal = true) {
   scoreEditorPlaybackDirty = true;
+  if (markLocal) {
+    scoreEditorLocalDirty = true;
+  }
+}
+
+function hasScoreEditorLocalUnsavedChanges() {
+  if (!scoreEditing) {
+    return false;
+  }
+  if (scoreEditorLocalDirty) {
+    return true;
+  }
+  const scoreNameInput = document.getElementById("scoreName");
+  const scoreTempoInput = document.getElementById("scoreTempo");
+  const scoreNumeratorInput = document.getElementById("scoreNumerator");
+  const scoreDenominatorInput = document.getElementById("scoreDenominator");
+  const scoreUpperClefInput = document.getElementById("scoreUpperClef");
+  const scoreLowerClefInput = document.getElementById("scoreLowerClef");
+  if (!scoreNameInput || !scoreTempoInput || !scoreNumeratorInput || !scoreDenominatorInput) {
+    return false;
+  }
+  const currentName = scoreNameInput.value.trim() || "Partitura";
+  const currentTempo = Number(scoreTempoInput.value) || 120;
+  const currentNumerator = Number(scoreNumeratorInput.value) || 4;
+  const currentDenominator = Number(scoreDenominatorInput.value) || 4;
+  if (currentName !== String(scoreEditing.name || "Partitura")) {
+    return true;
+  }
+  if (currentTempo !== (Number(scoreEditing.tempo) || 120)) {
+    return true;
+  }
+  const currentSignature = scoreEditing.time_signature || [4, 4];
+  if (currentNumerator !== (Number(currentSignature[0]) || 4)) {
+    return true;
+  }
+  if (currentDenominator !== (Number(currentSignature[1]) || 4)) {
+    return true;
+  }
+  if (scoreUpperClefInput && normalizeClef(scoreUpperClefInput.value, "sol") !== normalizeClef(scoreEditing.upper_clef, "sol")) {
+    return true;
+  }
+  if (scoreLowerClefInput && normalizeClef(scoreLowerClefInput.value, "fa") !== normalizeClef(scoreEditing.lower_clef, "fa")) {
+    return true;
+  }
+  return false;
 }
 
 async function scoreEditorPlaybackApi(payload) {
@@ -3537,32 +4172,45 @@ async function setScoreEditorMode(mode, options = {}) {
   if (!scoreEditing) {
     return null;
   }
-  const payload = scoreEditorCommandPayload(
-    "sync",
-    undefined,
-    {
-      forceScore: nextMode === "playback" || Boolean(options.forceScore),
-      includeMode: true,
-      mode: nextMode
-    }
-  );
-  const data = await scoreEditorPlaybackApi(payload);
-  scoreEditorPlaybackMode = data.mode === "playback" ? "playback" : "edit";
-  scoreEditorPlaybackDirty = false;
-  if (scoreEditorPlaybackMode === "playback") {
-    await scoreEditorPlaybackCommand("set_visual", false);
-    closeScoreStaffEditor();
-    clearScoreStaffMappingPreview();
-    if (scoreMainGuidePoint && Number.isFinite(scoreMainGuidePoint.positionSeconds)) {
-      await scoreEditorPlaybackCommand("seek", scoreMainGuidePoint.positionSeconds);
-    }
-  } else {
-    await scoreEditorPlaybackCommand("set_visual", false);
+  if (nextMode === "playback") {
+    await prepareScoreEditorPlaybackExecutionTransition();
   }
-  refreshScoreEditorPlaybackUi();
-  drawScoreCanvas();
-  draw();
-  return data;
+  try {
+    const payload = scoreEditorCommandPayload(
+      "sync",
+      undefined,
+      {
+        forceScore: nextMode === "playback" || Boolean(options.forceScore),
+        includeMode: true,
+        mode: nextMode
+      }
+    );
+    const data = await scoreEditorPlaybackApi(payload);
+    scoreEditorPlaybackMode = data.mode === "playback" ? "playback" : "edit";
+    scoreEditorPlaybackDirty = false;
+    if (scoreEditorPlaybackMode === "playback") {
+      await scoreEditorPlaybackCommand("set_visual", false);
+      closeScoreStaffEditor();
+      clearScoreStaffMappingPreview();
+      if (scoreMainGuidePoint && Number.isFinite(scoreMainGuidePoint.positionSeconds)) {
+        await scoreEditorPlaybackCommand("seek", scoreMainGuidePoint.positionSeconds);
+      }
+    } else {
+      await scoreEditorPlaybackCommand("set_visual", false);
+      await restoreScoreEditorExecutionStateIfNeeded();
+    }
+    refreshScoreEditorPlaybackUi();
+    drawScoreCanvas();
+    draw();
+    return data;
+  } catch (error) {
+    if (nextMode === "playback") {
+      try {
+        await restoreScoreEditorExecutionStateIfNeeded();
+      } catch {}
+    }
+    throw error;
+  }
 }
 
 async function toggleScoreEditorMode() {
@@ -4018,6 +4666,68 @@ function scoreTypeMap() {
   return result;
 }
 
+function bindOpeningLoadingHideOnShown(modalElement) {
+  if (!modalElement || modalElement._openingLoadingHideBound) {
+    return;
+  }
+  modalElement._openingLoadingHideBound = true;
+  modalElement.addEventListener("shown.bs.modal", () => {
+    hideScoreCatalogLoadingModal();
+  });
+}
+
+function startDeferredOpeningLoading(targetModalId, delayMs = 180) {
+  let cancelled = false;
+  let visible = false;
+  const timer = setTimeout(() => {
+    if (cancelled) {
+      return;
+    }
+    const targetElement = document.getElementById(targetModalId);
+    if (targetElement && targetElement.classList && targetElement.classList.contains("show")) {
+      return;
+    }
+    visible = true;
+    showScoreCatalogLoadingModal();
+  }, Math.max(0, Number(delayMs) || 0));
+  return () => {
+    cancelled = true;
+    clearTimeout(timer);
+    if (visible) {
+      hideScoreCatalogLoadingModal();
+    }
+  };
+}
+
+function ensureScoreCatalogLoadingModal() {
+  const modalElement = document.getElementById("scoreCatalogLoadingModal");
+  if (!modalElement) {
+    return null;
+  }
+  if (!scoreCatalogLoadingModal) {
+    scoreCatalogLoadingModal = new bootstrap.Modal(modalElement, {
+      backdrop: "static",
+      keyboard: false
+    });
+  }
+  return scoreCatalogLoadingModal;
+}
+
+function showScoreCatalogLoadingModal() {
+  const modal = ensureScoreCatalogLoadingModal();
+  if (!modal) {
+    return;
+  }
+  modal.show();
+}
+
+function hideScoreCatalogLoadingModal() {
+  if (!scoreCatalogLoadingModal) {
+    return;
+  }
+  scoreCatalogLoadingModal.hide();
+}
+
 async function loadScoreCatalog() {
   const response = await fetch("/api/scores");
   const data = await readJsonBody(response);
@@ -4054,18 +4764,28 @@ function renderScoreList() {
 }
 
 async function openScoreLibrary() {
+  const finishOpeningLoading = startDeferredOpeningLoading("scoreLibraryModal");
+  let canOpenModal = false;
   try {
     await loadScoreCatalog();
+    const scoreLibraryElement = document.getElementById("scoreLibraryModal");
     if (!scoreLibraryModal) {
-      scoreLibraryModal = new bootstrap.Modal(document.getElementById("scoreLibraryModal"));
+      scoreLibraryModal = new bootstrap.Modal(scoreLibraryElement);
       document.getElementById("scoreList").addEventListener("change", (event) => {
         scoreSelectedId = event.target.value || null;
       });
     }
+    bindOpeningLoadingHideOnShown(scoreLibraryElement);
     renderScoreList();
-    scoreLibraryModal.show();
+    canOpenModal = true;
   } catch (error) {
     showBanner(error.message, "error");
+  } finally {
+    finishOpeningLoading();
+  }
+  if (canOpenModal) {
+    scoreLibraryModal.show();
+    hideScoreCatalogLoadingModal();
   }
 }
 
@@ -4085,6 +4805,52 @@ async function createScore() {
   scoreSelectedId = data.id;
   await loadScoreCatalog();
   renderScoreList();
+}
+
+async function renameSelectedScore() {
+  const selected = document.getElementById("scoreList").value;
+  if (!selected) return;
+  const scores = (scoreCatalog && scoreCatalog.scores) || [];
+  const current = scores.find((score) => score.id === selected);
+  const defaultName = (current && current.name) ? current.name : "Partitura";
+  const requestedName = prompt("Nuevo nombre de la partitura:", defaultName);
+  if (requestedName === null) return;
+  const targetName = requestedName.trim() || defaultName;
+
+  let payload = current ? JSON.parse(JSON.stringify(current)) : null;
+  if (!payload) {
+    const fetchResponse = await fetch("/api/scores/" + encodeURIComponent(selected));
+    const fetched = await readJsonBody(fetchResponse);
+    if (!fetchResponse.ok) {
+      showBanner(fetched.error || "No se pudo cargar la partitura.", "error");
+      return;
+    }
+    payload = fetched;
+  }
+  payload.name = targetName;
+
+  const response = await fetch("/api/scores/" + encodeURIComponent(selected), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const data = await readJsonBody(response);
+  if (!response.ok) {
+    showBanner(data.error || "No se pudo renombrar la partitura.", "error");
+    return;
+  }
+
+  if (scoreEditing && scoreEditing.id === selected) {
+    scoreEditing.name = targetName;
+    const scoreNameInput = document.getElementById("scoreName");
+    if (scoreNameInput) {
+      scoreNameInput.value = targetName;
+    }
+    scoreEditorLocalDirty = false;
+  }
+  await loadScoreCatalog();
+  renderScoreList();
+  await loadState();
 }
 
 async function useSelectedScore() {
@@ -4128,58 +4894,77 @@ async function editSelectedScore() {
 
 async function editScoreById(scoreId) {
   if (!scoreId) return;
-  const response = await fetch("/api/scores/" + encodeURIComponent(scoreId));
-  const data = await readJsonBody(response);
-  if (!response.ok) {
-    showBanner(data.error || "No se pudo cargar la partitura.", "error");
-    return;
-  }
-  scoreEditing = data;
-  scoreEditorPlaybackMode = "edit";
-  scoreEditorPlaybackState = null;
-  scoreEditorPlaybackStateSyncAtMs = 0;
-  scoreEditorPlaybackDirty = true;
-  scoreMainGuidePoint = null;
-  scoreStaffMappingPreviewEnabled = false;
-  scoreStaffMappingPreviewLastKey = "";
-  fillScoreEditor();
-  refreshScoreEditorPlaybackUi();
-  ensureScoreStaffModal();
-  if (!scoreEditorModal) {
+  const finishOpeningLoading = startDeferredOpeningLoading("scoreEditorModal");
+  let canOpenModal = false;
+  try {
+    const response = await fetch("/api/scores/" + encodeURIComponent(scoreId));
+    const data = await readJsonBody(response);
+    if (!response.ok) {
+      showBanner(data.error || "No se pudo cargar la partitura.", "error");
+      return;
+    }
+    scoreEditing = data;
+    scoreEditorPlaybackMode = "edit";
+    scoreEditorPlaybackState = null;
+    scoreEditorPlaybackStateSyncAtMs = 0;
+    scoreEditorPlaybackDirty = true;
+    scoreEditorLocalDirty = false;
+    resetScoreEditorExecutionRestoreState();
+    scoreMainGuidePoint = null;
+    scoreStaffMappingPreviewEnabled = false;
+    scoreStaffMappingPreviewLastKey = "";
+    fillScoreEditor();
+    refreshScoreEditorPlaybackUi();
+    ensureScoreStaffModal();
     const scoreEditorElement = document.getElementById("scoreEditorModal");
-    scoreEditorModal = new bootstrap.Modal(scoreEditorElement);
-    scoreEditorElement.addEventListener("shown.bs.modal", () => {
-      if (scoreEditing) {
-        window.requestAnimationFrame(() => {
-          drawScoreCanvas();
+    if (!scoreEditorModal) {
+      scoreEditorModal = new bootstrap.Modal(scoreEditorElement);
+      scoreEditorElement.addEventListener("shown.bs.modal", () => {
+        if (scoreEditing) {
+          window.requestAnimationFrame(() => {
+            drawScoreCanvas();
+          });
+          scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
+        }
+      });
+      scoreEditorElement.addEventListener("hidden.bs.modal", () => {
+        scoreGeometry = [];
+        scoreEditButtons = [];
+        scoreMainGuidePoint = null;
+        renderScoreEditButtons([]);
+        closeScoreStaffEditor();
+        clearScoreStaffMappingPreview();
+        scoreEditorPlaybackCommand("close").catch(() => null);
+        if (scoreEditorPlaybackSeekTimer !== null) {
+          clearTimeout(scoreEditorPlaybackSeekTimer);
+        }
+        scoreEditorPlaybackSeekTimer = null;
+        scoreEditorPlaybackSeekPending = null;
+        scoreEditorPlaybackSeekInFlight = false;
+        scoreEditorPlaybackPostQueue = Promise.resolve();
+        scoreEditorPlaybackMode = "edit";
+        scoreEditorPlaybackState = null;
+        scoreEditorPlaybackStateSyncAtMs = 0;
+        scoreEditorPlaybackDirty = false;
+        scoreEditorLocalDirty = false;
+        refreshScoreEditorPlaybackUi();
+        draw();
+        restoreScoreEditorExecutionStateIfNeeded().catch((error) => {
+          showBanner(error.message, "error");
         });
-        scoreEditorPlaybackCommand("sync", undefined, { forceScore: true }).catch(() => null);
-      }
-    });
-    scoreEditorElement.addEventListener("hidden.bs.modal", () => {
-      scoreGeometry = [];
-      scoreEditButtons = [];
-      scoreMainGuidePoint = null;
-      renderScoreEditButtons([]);
-      closeScoreStaffEditor();
-      clearScoreStaffMappingPreview();
-      scoreEditorPlaybackCommand("close").catch(() => null);
-      if (scoreEditorPlaybackSeekTimer !== null) {
-        clearTimeout(scoreEditorPlaybackSeekTimer);
-      }
-      scoreEditorPlaybackSeekTimer = null;
-      scoreEditorPlaybackSeekPending = null;
-      scoreEditorPlaybackSeekInFlight = false;
-      scoreEditorPlaybackPostQueue = Promise.resolve();
-      scoreEditorPlaybackMode = "edit";
-      scoreEditorPlaybackState = null;
-      scoreEditorPlaybackStateSyncAtMs = 0;
-      scoreEditorPlaybackDirty = false;
-      refreshScoreEditorPlaybackUi();
-      draw();
-    });
+      });
+    }
+    bindOpeningLoadingHideOnShown(scoreEditorElement);
+    canOpenModal = true;
+  } catch (error) {
+    showBanner(error.message || "No se pudo cargar la partitura.", "error");
+  } finally {
+    finishOpeningLoading();
   }
-  scoreEditorModal.show();
+  if (canOpenModal) {
+    scoreEditorModal.show();
+    hideScoreCatalogLoadingModal();
+  }
 }
 
 async function createScoreFromSelectedMidi() {
@@ -4216,6 +5001,127 @@ async function createScoreFromSelectedMidi() {
   }
   renderScoreList();
   await editScoreById(scoreSelectedId);
+}
+
+function triggerScoreMusicXmlImport() {
+  const input = document.getElementById("scoreMusicXmlUploadInput");
+  if (!input) {
+    showBanner("No se encontró el selector de archivos MusicXML.", "error");
+    return;
+  }
+  input.click();
+}
+
+async function uploadScoreMusicXml() {
+  const input = document.getElementById("scoreMusicXmlUploadInput");
+  const file = input && input.files ? input.files[0] : null;
+  if (!file) {
+    return;
+  }
+
+  if (
+    hasScoreEditorLocalUnsavedChanges()
+    && !confirm("Hay cambios sin guardar en la partitura actual. ¿Deseas descartarlos e importar MusicXML?")
+  ) {
+    input.value = "";
+    return;
+  }
+
+  const defaultName = (file.name || "partitura.musicxml").replace(/\.[^.]+$/, "");
+  const requestedName = prompt("Nombre de la nueva partitura:", defaultName);
+  if (requestedName === null) {
+    input.value = "";
+    return;
+  }
+  const targetName = requestedName.trim() || defaultName;
+
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("name", targetName);
+
+  if (scoreMusicXmlImportRunning) {
+    showBanner("Ya hay una importación MusicXML en curso.", "warning");
+    input.value = "";
+    return;
+  }
+
+  scoreMusicXmlImportRunning = true;
+  openScoreMusicXmlImportModal();
+  setScoreMusicXmlImportModalState({
+    statusText: "Subiendo archivo MusicXML...",
+    indeterminate: true,
+    progressText: "Subiendo archivo MusicXML...",
+    variant: "info",
+    errorMessage: "",
+    canCancel: true,
+    canClose: false
+  });
+
+  try {
+    const data = await uploadScoreMusicXmlWithProgress(formData);
+    setScoreMusicXmlImportModalState({
+      statusText: "Actualizando editor y catálogo...",
+      indeterminate: true,
+      progressText: "Actualizando editor y catálogo...",
+      variant: "info",
+      canCancel: false,
+      canClose: false
+    });
+
+    await loadState();
+    await loadScoreCatalog();
+    if (data.score && data.score.id) {
+      scoreSelectedId = data.score.id;
+    }
+    renderScoreList();
+    await editScoreById(scoreSelectedId);
+
+    setScoreMusicXmlImportModalState({
+      statusText: "MusicXML importado correctamente.",
+      percent: 100,
+      progressText: "Importación completada.",
+      variant: "success",
+      canCancel: false,
+      canClose: true
+    });
+    closeScoreMusicXmlImportModal();
+    showBanner("MusicXML importado correctamente.", "success");
+  } catch (error) {
+    if (error && error.canceled) {
+      setScoreMusicXmlImportModalState({
+        statusText: "Importación MusicXML cancelada.",
+        progressHidden: true,
+        variant: "warning",
+        errorMessage: "",
+        canCancel: false,
+        canClose: true
+      });
+      showBanner("Importación MusicXML cancelada.", "warning");
+      return;
+    }
+
+    if (error && error.payload && error.payload.project_required) {
+      if (error.payload.project_required) {
+        openProjectsModal();
+      }
+    }
+    const message = error && error.message
+      ? error.message
+      : "No se pudo importar el archivo MusicXML.";
+    setScoreMusicXmlImportModalState({
+      statusText: "Error durante la importación MusicXML.",
+      progressHidden: true,
+      variant: "danger",
+      errorMessage: message,
+      canCancel: false,
+      canClose: true
+    });
+    showBanner(error.message || "No se pudo importar el archivo MusicXML.", "error");
+  } finally {
+    scoreMusicXmlImportXhr = null;
+    scoreMusicXmlImportRunning = false;
+    input.value = "";
+  }
 }
 
 function fillScoreEditor() {
@@ -6151,12 +7057,9 @@ async function onScoreCanvasClick(event) {
     if (scoreMainGuidePoint && Number.isFinite(scoreMainGuidePoint.positionSeconds)) {
       const positionSeconds = Math.max(0, Number(scoreMainGuidePoint.positionSeconds) || 0);
       if (scoreEditorPlaybackState && scoreEditorPlaybackState.playing) {
-        await seekScoreEditorPlaybackToGuide(scoreMainGuidePoint, {
-          pauseBeforeSeek: true
-        });
-      } else {
-        await scoreEditorPlaybackCommand("pulse_at", positionSeconds);
+        await scoreEditorPlaybackCommand("pause");
       }
+      await scoreEditorPlaybackCommand("pulse_at", positionSeconds);
     }
     drawScoreCanvas();
     return;
@@ -6239,6 +7142,11 @@ function ensureScoreStaffModal() {
     clearScoreStaffMappingPreview();
     if (!isScoreEditorPlaybackMode()) {
       scoreEditorPlaybackCommand("set_visual", false).catch(() => null);
+    }
+    const touchControls = document.getElementById("scoreStaffTouchControls");
+    if (touchControls && touchControls.style) {
+      touchControls.style.removeProperty("top");
+      touchControls.style.removeProperty("bottom");
     }
     drawScoreCanvas();
     draw();
@@ -6649,6 +7557,137 @@ function ensureScoreStaffGuidePoint() {
   scoreStaffGuidePoint = scoreStaffSnapGuidePoint(scoreStaffGuidePoint.rawX, scoreStaffGuidePoint.rawY);
 }
 
+function positionScoreStaffTouchControls() {
+  const controls = document.getElementById("scoreStaffTouchControls");
+  const canvas = document.getElementById("scoreStaffCanvas");
+  if (!controls || !canvas || !controls.style || !scoreStaffGeometry) {
+    return;
+  }
+  const logicalHeight = Math.max(
+    1,
+    Number(canvas.dataset.logicalHeight || canvas.clientHeight || 0)
+  );
+  const controlsRect = typeof controls.getBoundingClientRect === "function"
+    ? controls.getBoundingClientRect()
+    : null;
+  const measuredHeight = Math.max(
+    Number(controlsRect && controlsRect.height) || 0,
+    Number(controls.offsetHeight) || 0
+  );
+  const controlsHeight = Math.max(132, measuredHeight);
+  const staffBottom = Number(scoreStaffGeometry.staffBottom) || 0;
+  const freeBelow = Math.max(0, logicalHeight - staffBottom);
+  const preferredTop = staffBottom + Math.max(8, (freeBelow - controlsHeight) * 0.5);
+  const minTop = 8;
+  const maxTop = Math.max(minTop, logicalHeight - controlsHeight - 8);
+  const top = Math.max(minTop, Math.min(maxTop, preferredTop));
+  controls.style.top = `${top}px`;
+  controls.style.bottom = "auto";
+}
+
+function scoreStaffGuideCurrentBeat(guide, geometry) {
+  if (!guide || !geometry) {
+    return 0;
+  }
+  if (guide.inAccidentalZone) {
+    return 0;
+  }
+  const ratio = Math.max(
+    0,
+    Math.min(
+      1,
+      (Number(guide.x) - Number(geometry.xLeft))
+      / Math.max(1, Number(geometry.xRight) - Number(geometry.xLeft))
+    )
+  );
+  return ratio * Math.max(0.001, Number(geometry.beatsInSystem) || 0);
+}
+
+function scoreStaffGuideShiftRawPoint(guide, geometry, deltaBeat, deltaStep) {
+  if (!guide || !geometry) {
+    return null;
+  }
+  const safeDeltaBeat = Number(deltaBeat) || 0;
+  const safeDeltaStep = Number(deltaStep) || 0;
+  const beatsInSystem = Math.max(0.001, Number(geometry.beatsInSystem) || 0);
+  const currentBeat = scoreStaffGuideCurrentBeat(guide, geometry);
+  const nextBeat = Math.max(0, Math.min(beatsInSystem, currentBeat + safeDeltaBeat));
+  const targetRawX = (
+    safeDeltaBeat === 0 && guide.inAccidentalZone
+      ? Number(guide.rawX)
+      : Number(geometry.xLeft)
+        + (nextBeat / beatsInSystem)
+        * (Number(geometry.xRight) - Number(geometry.xLeft))
+  );
+  const currentStep = Number(guide.step || 0);
+  const targetStep = currentStep + safeDeltaStep;
+  const targetRawY = Number(geometry.staffBottom) - targetStep * (Number(geometry.spacing) / 2);
+  return {
+    rawX: targetRawX,
+    rawY: targetRawY
+  };
+}
+
+function scoreStaffGuideClientPoint() {
+  const canvas = document.getElementById("scoreStaffCanvas");
+  if (!canvas || !scoreStaffGuidePoint || !scoreStaffGeometry) {
+    return null;
+  }
+  const rect = canvas.getBoundingClientRect();
+  const logicalWidth = Math.max(1, Number(canvas.dataset.logicalWidth || canvas.clientWidth || 900));
+  const logicalHeight = Math.max(1, Number(canvas.dataset.logicalHeight || canvas.clientHeight || 520));
+  const normalizedX = Math.max(0, Math.min(1, Number(scoreStaffGuidePoint.x || 0) / logicalWidth));
+  const normalizedY = Math.max(0, Math.min(1, Number(scoreStaffGuidePoint.y || 0) / logicalHeight));
+  return {
+    clientX: rect.left + normalizedX * Math.max(1, rect.width),
+    clientY: rect.top + normalizedY * Math.max(1, rect.height)
+  };
+}
+
+function moveScoreStaffGuide(deltaBeat, deltaStep) {
+  if (!scoreStaffEditing || !scoreStaffGeometry || isScoreEditorPlaybackMode()) {
+    return false;
+  }
+  ensureScoreStaffGuidePoint();
+  if (!scoreStaffGuidePoint) {
+    return false;
+  }
+  const shifted = scoreStaffGuideShiftRawPoint(
+    scoreStaffGuidePoint,
+    scoreStaffGeometry,
+    deltaBeat,
+    deltaStep
+  );
+  if (!shifted) {
+    return false;
+  }
+  const snapped = scoreStaffSnapGuidePoint(shifted.rawX, shifted.rawY);
+  if (!snapped) {
+    return false;
+  }
+  scoreStaffGuidePoint = snapped;
+  drawScoreStaffEditorCanvas();
+  return true;
+}
+
+function moveScoreStaffGuideDirection(direction) {
+  if (direction === "left") {
+    moveScoreStaffGuide(-1, 0);
+    return;
+  }
+  if (direction === "right") {
+    moveScoreStaffGuide(1, 0);
+    return;
+  }
+  if (direction === "up") {
+    moveScoreStaffGuide(0, 1);
+    return;
+  }
+  if (direction === "down") {
+    moveScoreStaffGuide(0, -1);
+  }
+}
+
 function drawScoreStaffGuide(context) {
   if (!scoreStaffGeometry || !scoreStaffGuidePoint) {
     return;
@@ -6744,8 +7783,26 @@ function drawScoreStaffEditorCanvas() {
   const spacing = Math.max(2, Math.min(18, availableHeight / totalUnits));
   const usedHeight = totalUnits * spacing;
   const slack = Math.max(0, availableHeight - usedHeight);
-  const staffTop = 22 + slack * 0.5 + topReserve * spacing;
-  const staffBottom = staffTop + 4 * spacing;
+  let staffTop = 22 + slack * 0.5 + topReserve * spacing;
+  let staffBottom = staffTop + 4 * spacing;
+  const coarsePointer = (
+    typeof window !== "undefined"
+    && window
+    && typeof window.matchMedia === "function"
+    && window.matchMedia("(pointer: coarse)").matches
+  );
+  if (coarsePointer) {
+    const minimumBottomGap = 150;
+    const currentBottomGap = height - staffBottom;
+    if (currentBottomGap < minimumBottomGap) {
+      const shiftUp = Math.min(
+        Math.max(0, staffTop - 8),
+        minimumBottomGap - currentBottomGap
+      );
+      staffTop -= shiftUp;
+      staffBottom -= shiftUp;
+    }
+  }
   const middleY = (staffTop + staffBottom) / 2;
   const staffLineWidth = 1.2;
   const showDurationLines = shouldShowScoreNoteDurationLine();
@@ -6991,6 +8048,7 @@ function drawScoreStaffEditorCanvas() {
     staff
   };
   ensureScoreStaffGuidePoint();
+  positionScoreStaffTouchControls();
   drawScoreStaffGuide(context);
   updateScoreStaffMappingPreviewFromGuide();
 }
@@ -7242,15 +8300,13 @@ function updateScoreEventAccidentalFromStaffCanvas(clientX, clientY) {
   return true;
 }
 
-function onScoreStaffCanvasClick(event) {
-  if (!event || isScoreEditorPlaybackMode()) return;
-  updateScoreStaffGuideFromClientPoint(event.clientX, event.clientY, false);
+function applyScoreStaffPrimaryAction(clientX, clientY) {
   if (scoreStaffEditMode === "delete") {
-    deleteScoreEventFromStaffCanvas(event.clientX, event.clientY);
+    deleteScoreEventFromStaffCanvas(clientX, clientY);
     return;
   }
   if (scoreStaffEditMode === "flip") {
-    toggleScoreEventStemFromStaffCanvas(event.clientX, event.clientY);
+    toggleScoreEventStemFromStaffCanvas(clientX, clientY);
     return;
   }
   if (scoreStaffGuidePoint && scoreStaffGuidePoint.inAccidentalZone) {
@@ -7259,10 +8315,31 @@ function onScoreStaffCanvasClick(event) {
   }
   const currentNoteType = String((document.getElementById("scoreStaffNoteType") || {}).value || "quarter");
   const currentInfo = scoreTypeMap()[currentNoteType] || { is_rest: false };
-  if (!currentInfo.is_rest && updateScoreEventAccidentalFromStaffCanvas(event.clientX, event.clientY)) {
+  if (!currentInfo.is_rest && updateScoreEventAccidentalFromStaffCanvas(clientX, clientY)) {
     return;
   }
-  addScoreEventFromStaffCanvas(event.clientX, event.clientY);
+  addScoreEventFromStaffCanvas(clientX, clientY);
+}
+
+function applyScoreStaffGuidePrimaryAction() {
+  if (isScoreEditorPlaybackMode() || !scoreStaffEditing || !scoreStaffGeometry) {
+    return;
+  }
+  ensureScoreStaffGuidePoint();
+  if (!scoreStaffGuidePoint) {
+    return;
+  }
+  const point = scoreStaffGuideClientPoint();
+  if (!point) {
+    return;
+  }
+  applyScoreStaffPrimaryAction(point.clientX, point.clientY);
+}
+
+function onScoreStaffCanvasClick(event) {
+  if (!event || isScoreEditorPlaybackMode()) return;
+  updateScoreStaffGuideFromClientPoint(event.clientX, event.clientY, false);
+  applyScoreStaffPrimaryAction(event.clientX, event.clientY);
 }
 
 function onScoreStaffCanvasContextMenu(event) {
@@ -7388,6 +8465,339 @@ function shouldShowScoreExecutionViewer() {
   );
 }
 
+function scoreExecFullscreenElement() {
+  if (typeof document === "undefined" || !document) {
+    return null;
+  }
+  return (
+    document.fullscreenElement
+    || document.webkitFullscreenElement
+    || document.mozFullScreenElement
+    || document.msFullscreenElement
+    || null
+  );
+}
+
+function isScoreExecFullscreenActive() {
+  return Boolean(scoreExecFullscreenElement());
+}
+
+function syncScoreExecFullscreenToggleUi() {
+  const fullscreenToggle = document.getElementById("scoreExecFullscreenToggle");
+  if (!fullscreenToggle) {
+    return;
+  }
+  const fullscreenEnabled = isScoreExecFullscreenActive();
+  fullscreenToggle.textContent = fullscreenEnabled ? "🗗" : "⛶";
+  fullscreenToggle.setAttribute("aria-pressed", fullscreenEnabled ? "true" : "false");
+  fullscreenToggle.setAttribute(
+    "title",
+    fullscreenEnabled ? "Salir de pantalla completa" : "Pantalla completa"
+  );
+  fullscreenToggle.setAttribute(
+    "aria-label",
+    fullscreenEnabled ? "Salir de pantalla completa" : "Pantalla completa"
+  );
+}
+
+function updateScoreExecTransportHeightCssVar() {
+  if (typeof document === "undefined" || !document || !document.documentElement) {
+    return;
+  }
+  const rootStyle = document.documentElement.style;
+  if (!rootStyle || typeof rootStyle.setProperty !== "function") {
+    return;
+  }
+  const immersiveEnabled = Boolean(
+    document.body
+    && document.body.classList
+    && document.body.classList.contains("score-exec-immersive")
+  );
+  if (!immersiveEnabled) {
+    rootStyle.setProperty("--score-exec-transport-height", "170px");
+    return;
+  }
+  const panel = document.getElementById("mainTransportPanel");
+  if (!panel) {
+    return;
+  }
+  const panelHeight = Math.max(
+    Number(panel.offsetHeight) || 0,
+    Number(panel.clientHeight) || 0
+  );
+  const viewportHeight = (
+    typeof window !== "undefined" && window
+      ? Math.max(0, Number(window.innerHeight) || 0)
+      : 0
+  );
+  const minHeight = 130;
+  const defaultHeight = 170;
+  const maxHeight = viewportHeight > 0
+    ? Math.max(minHeight, Math.round(viewportHeight * 0.6))
+    : 420;
+  const safeHeight = Math.max(
+    minHeight,
+    Math.min(maxHeight, panelHeight > 0 ? Math.round(panelHeight) : defaultHeight)
+  );
+  rootStyle.setProperty("--score-exec-transport-height", safeHeight + "px");
+}
+
+function requestScoreExecTransportHeightUpdate() {
+  if (scoreExecTransportHeightUpdateScheduled) {
+    return;
+  }
+  scoreExecTransportHeightUpdateScheduled = true;
+  const finish = () => {
+    scoreExecTransportHeightUpdateScheduled = false;
+    updateScoreExecTransportHeightCssVar();
+  };
+  const hasAnimationFrame = (
+    typeof window !== "undefined"
+    && window
+    && typeof window.requestAnimationFrame === "function"
+  );
+  if (hasAnimationFrame) {
+    window.requestAnimationFrame(finish);
+    return;
+  }
+  setTimeout(finish, 0);
+}
+
+async function releaseScoreExecWakeLock() {
+  if (!scoreExecFullscreenWakeLock) {
+    return;
+  }
+  const wakeLock = scoreExecFullscreenWakeLock;
+  scoreExecFullscreenWakeLock = null;
+  if (typeof wakeLock.release !== "function") {
+    return;
+  }
+  try {
+    await wakeLock.release();
+  } catch (error) {
+    console.error("No se pudo liberar Wake Lock:", error);
+  }
+}
+
+async function requestScoreExecWakeLock(options = {}) {
+  const notifyUnsupported = Boolean(options.notifyUnsupported);
+  const wakeLockApi = (
+    typeof navigator !== "undefined"
+    && navigator
+    && navigator.wakeLock
+    && typeof navigator.wakeLock.request === "function"
+  )
+    ? navigator.wakeLock
+    : null;
+  if (!wakeLockApi) {
+    if (notifyUnsupported) {
+      showBanner("Wake Lock no disponible.", "info");
+    }
+    return false;
+  }
+  if (scoreExecFullscreenWakeLock) {
+    return true;
+  }
+  try {
+    const wakeLock = await wakeLockApi.request("screen");
+    scoreExecFullscreenWakeLock = wakeLock || null;
+    if (
+      wakeLock
+      && typeof wakeLock.addEventListener === "function"
+    ) {
+      wakeLock.addEventListener("release", () => {
+        if (scoreExecFullscreenWakeLock === wakeLock) {
+          scoreExecFullscreenWakeLock = null;
+        }
+      });
+    }
+    return Boolean(scoreExecFullscreenWakeLock);
+  } catch (error) {
+    console.error("No se pudo activar Wake Lock:", error);
+    showBanner("No se pudo activar Wake Lock.", "warning");
+    return false;
+  }
+}
+
+async function requestScoreExecFullscreen() {
+  if (typeof document === "undefined" || !document) {
+    return false;
+  }
+  const target = document.documentElement || document.body;
+  if (!target) {
+    return false;
+  }
+  try {
+    if (typeof target.requestFullscreen === "function") {
+      await target.requestFullscreen({ navigationUI: "hide" });
+      return true;
+    }
+    if (typeof target.webkitRequestFullscreen === "function") {
+      target.webkitRequestFullscreen();
+      return true;
+    }
+    if (typeof target.mozRequestFullScreen === "function") {
+      target.mozRequestFullScreen();
+      return true;
+    }
+    if (typeof target.msRequestFullscreen === "function") {
+      target.msRequestFullscreen();
+      return true;
+    }
+  } catch (error) {
+    console.error("No se pudo entrar en pantalla completa:", error);
+    showBanner("No se pudo activar pantalla completa.", "warning");
+    return false;
+  }
+  showBanner("Pantalla completa no disponible.", "warning");
+  return false;
+}
+
+async function exitScoreExecFullscreen() {
+  if (typeof document === "undefined" || !document) {
+    return false;
+  }
+  try {
+    if (typeof document.exitFullscreen === "function") {
+      await document.exitFullscreen();
+      return true;
+    }
+    if (typeof document.webkitExitFullscreen === "function") {
+      document.webkitExitFullscreen();
+      return true;
+    }
+    if (typeof document.mozCancelFullScreen === "function") {
+      document.mozCancelFullScreen();
+      return true;
+    }
+    if (typeof document.msExitFullscreen === "function") {
+      document.msExitFullscreen();
+      return true;
+    }
+  } catch (error) {
+    console.error("No se pudo salir de pantalla completa:", error);
+    showBanner("No se pudo salir de pantalla completa.", "warning");
+    return false;
+  }
+  return false;
+}
+
+async function toggleScoreExecFullscreenMode() {
+  if (!shouldShowScoreExecutionViewer()) {
+    showBanner("Pantalla completa solo en ejecución de partitura.", "warning");
+    return;
+  }
+  if (isScoreExecFullscreenActive()) {
+    await exitScoreExecFullscreen();
+    await releaseScoreExecWakeLock();
+    syncScoreExecFullscreenToggleUi();
+    return;
+  }
+  const enteredFullscreen = await requestScoreExecFullscreen();
+  if (!enteredFullscreen) {
+    syncScoreExecFullscreenToggleUi();
+    return;
+  }
+  syncScoreExecFullscreenToggleUi();
+  await requestScoreExecWakeLock({ notifyUnsupported: true });
+}
+
+function handleScoreExecFullscreenChange() {
+  syncScoreExecFullscreenToggleUi();
+  requestScoreExecTransportHeightUpdate();
+  if (isScoreExecFullscreenActive()) {
+    requestScoreExecWakeLock()
+      .catch((error) => console.error("No se pudo recuperar Wake Lock:", error));
+    return;
+  }
+  releaseScoreExecWakeLock()
+    .catch((error) => console.error("No se pudo liberar Wake Lock:", error));
+}
+
+function handleScoreExecVisibilityChange() {
+  if (typeof document === "undefined" || !document || document.visibilityState !== "visible") {
+    return;
+  }
+  if (!isScoreExecFullscreenActive()) {
+    return;
+  }
+  requestScoreExecWakeLock()
+    .catch((error) => console.error("No se pudo restablecer Wake Lock:", error));
+}
+
+function syncScoreExecImmersiveToggleUi() {
+  const toolbarToggle = document.getElementById("scoreExecImmersiveToggle");
+  const transportToggle = document.getElementById("scoreExecImmersiveToggleTransport");
+  const enabled = Boolean(scoreExecImmersiveMode);
+  if (toolbarToggle) {
+    toolbarToggle.textContent = enabled ? "🖥️" : "🖥️";
+    toolbarToggle.setAttribute("aria-pressed", enabled ? "true" : "false");
+    toolbarToggle.setAttribute(
+      "title",
+      enabled ? "Salir del modo inmersivo" : "Activar modo inmersivo"
+    );
+    toolbarToggle.setAttribute(
+      "aria-label",
+      enabled ? "Salir del modo inmersivo" : "Activar modo inmersivo"
+    );
+  }
+  if (transportToggle) {
+    transportToggle.setAttribute(
+      "title",
+      enabled ? "Salir del modo inmersivo" : "Activar modo inmersivo"
+    );
+    transportToggle.setAttribute(
+      "aria-label",
+      enabled ? "Salir del modo inmersivo" : "Activar modo inmersivo"
+    );
+  }
+}
+
+function applyScoreExecImmersiveMode() {
+  const enabled = Boolean(scoreExecImmersiveMode && shouldShowScoreExecutionViewer());
+  if (
+    document.body
+    && document.body.classList
+    && typeof document.body.classList.toggle === "function"
+  ) {
+    document.body.classList.toggle("score-exec-immersive", enabled);
+  }
+  if (enabled) {
+    mainTransportExpanded = true;
+    const body = document.getElementById("mainTransportBody");
+    const toggle = document.getElementById("mainTransportToggle");
+    if (body) {
+      body.hidden = false;
+    }
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", "true");
+    }
+    setScoreExecPagesExpanded(true, { requestRender: false });
+  }
+  syncScoreExecImmersiveToggleUi();
+  syncScoreExecFullscreenToggleUi();
+  requestScoreExecTransportHeightUpdate();
+}
+
+function resetScoreExecImmersiveMode() {
+  if (!scoreExecImmersiveMode) {
+    applyScoreExecImmersiveMode();
+    return;
+  }
+  scoreExecImmersiveMode = false;
+  applyScoreExecImmersiveMode();
+}
+
+function toggleScoreExecImmersiveMode() {
+  if (!shouldShowScoreExecutionViewer() && !scoreExecImmersiveMode) {
+    showBanner("El modo inmersivo solo está disponible en ejecución de partitura.", "warning");
+    return;
+  }
+  scoreExecImmersiveMode = !scoreExecImmersiveMode;
+  applyScoreExecImmersiveMode();
+  requestScoreExecutionViewerRender(true);
+}
+
 function setWebEditorStreamEnabled(enabled) {
   const stream = document.getElementById("stream");
   if (!stream) {
@@ -7443,7 +8853,12 @@ function requestScoreExecutionViewerRender(force = false) {
     scoreExecRenderScheduled = false;
     const now = Date.now();
     const forceRender = scoreExecRenderForcePending;
-    if (!forceRender && now - scoreExecLastRenderAtMs < SCORE_EXEC_MIN_RENDER_INTERVAL_MS) {
+    const minRenderIntervalMs = (
+      typeof SCORE_EXEC_MIN_RENDER_INTERVAL_MS === "number"
+        ? SCORE_EXEC_MIN_RENDER_INTERVAL_MS
+        : 90
+    );
+    if (!forceRender && now - scoreExecLastRenderAtMs < minRenderIntervalMs) {
       return;
     }
     scoreExecRenderForcePending = false;
@@ -7747,6 +9162,9 @@ function renderScoreExecutionViewer() {
     scoreExecLastRightPageIndex = null;
     resetScoreExecAutoScrollState();
     setScoreExecPagesExpanded(true, { requestRender: false });
+    resetScoreExecImmersiveMode();
+    syncScoreExecFullscreenToggleUi();
+    requestScoreExecTransportHeightUpdate();
     return;
   }
 
@@ -7757,6 +9175,8 @@ function renderScoreExecutionViewer() {
   if (overlay && overlay.style) {
     overlay.style.display = "none";
   }
+  applyScoreExecImmersiveMode();
+  syncScoreExecFullscreenToggleUi();
 
   if (!scoreExecScore) {
     scoreExecLastRightPageIndex = null;
@@ -7772,6 +9192,7 @@ function renderScoreExecutionViewer() {
     if (!scoreExecLoading) {
       scheduleScoreExecCatalogLoad();
     }
+    requestScoreExecTransportHeightUpdate();
     return;
   }
 
@@ -7779,7 +9200,7 @@ function renderScoreExecutionViewer() {
   scoreExecLastPageLayout = executionLayout;
   const pageLayouts = (executionLayout && executionLayout.pages) || [];
   const totalPages = Math.max(1, pageLayouts.length || scorePageCount(scoreExecScore));
-  const singlePageLayout = isWebLayoutVertical() || totalPages === 1;
+  const singlePageLayout = shouldUseSinglePageScoreExecutionLayout(totalPages);
   const visiblePages = singlePageLayout ? 1 : 2;
   const maxStart = Math.max(0, totalPages - visiblePages);
   const syncStart = scoreSynchronizedStartPage(scoreExecScore, executionLayout, visiblePages);
@@ -7908,6 +9329,7 @@ function renderScoreExecutionViewer() {
   message.textContent = previewActive
     ? "Vista previa manual temporal (2s)."
     : "Sincronizado con la reproducción actual.";
+  requestScoreExecTransportHeightUpdate();
 }
 
 function updateScoreExecutionViewer(options = {}) {
@@ -7943,7 +9365,7 @@ function previewScorePages(deltaPages) {
   scoreExecLastPageLayout = executionLayout;
   const pageLayouts = (executionLayout && executionLayout.pages) || [];
   const totalPages = Math.max(1, pageLayouts.length || scorePageCount(scoreExecScore));
-  const singlePageLayout = isWebLayoutVertical() || totalPages === 1;
+  const singlePageLayout = shouldUseSinglePageScoreExecutionLayout(totalPages);
   const visiblePages = singlePageLayout ? 1 : 2;
   const maxStart = Math.max(0, totalPages - visiblePages);
   const syncStart = scoreSynchronizedStartPage(scoreExecScore, executionLayout, visiblePages);
@@ -7986,6 +9408,7 @@ async function saveScoreEditor() {
     showBanner(data.error || "No se pudo guardar la partitura.", "error");
     return;
   }
+  scoreEditorLocalDirty = false;
   if (scoreEditorModal) scoreEditorModal.hide();
   await loadScoreCatalog();
   renderScoreList();
@@ -8032,4 +9455,11 @@ window.addEventListener("resize", () => {
     drawScoreStaffEditorCanvas();
   }
   updateScoreExecutionViewer();
+  requestScoreExecTransportHeightUpdate();
 });
+
+if (typeof document !== "undefined" && document && typeof document.addEventListener === "function") {
+  document.addEventListener("fullscreenchange", handleScoreExecFullscreenChange);
+  document.addEventListener("webkitfullscreenchange", handleScoreExecFullscreenChange);
+  document.addEventListener("visibilitychange", handleScoreExecVisibilityChange);
+}

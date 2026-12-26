@@ -347,6 +347,7 @@ class VideoMapper:
         self.piano_transport_window = None
         self.piano_preview_after = None
         self.piano_delay_after_stop = False
+        self.piano_repeat_enabled = False
         self.score_editor_session = PianoSession()
         self.score_editor_playback_mode = "edit"
         self.score_editor_visual_until = 0.0
@@ -361,7 +362,7 @@ class VideoMapper:
 
         self.web_thread = None
 
-        self.web_port = 5000
+        self.web_port = 8082
         self.web_host_ip = "127.0.0.1"
 
         self.web_control_active = False
@@ -3910,12 +3911,50 @@ class VideoMapper:
         self.piano_preview_after = None
         if not self.execution_mode or not self.piano_session.loaded:
             return
+        self._refresh_piano_repeat_cycle()
         if not self.web_control_active:
             self.redraw()
         self.piano_preview_after = self.root.after(100, self.refresh_piano_preview)
 
     def piano_start_delay_seconds(self):
         return 5.0
+
+    def _piano_repeat_active(self):
+        return bool(getattr(self, "piano_repeat_enabled", False))
+
+    def _set_piano_repeat_active(self, enabled):
+        self.piano_repeat_enabled = bool(enabled)
+
+    def _piano_state_payload(self):
+        payload = self.piano_session.get_state()
+        payload["repeat_enabled"] = self._piano_repeat_active()
+        return payload
+
+    def _refresh_piano_repeat_cycle(self):
+        if not self._piano_repeat_active():
+            return
+        if not self.execution_mode or not self.piano_session.loaded:
+            return
+        state = self.piano_session.get_state()
+        if bool(state.get("playing")):
+            return
+        delay_remaining = max(0.0, float(state.get("start_delay_remaining", 0.0) or 0.0))
+        if delay_remaining > 0.0:
+            return
+        duration = max(0.0, float(state.get("duration", 0.0) or 0.0))
+        position = max(0.0, float(state.get("position", 0.0) or 0.0))
+        if duration <= 0.0 or position < duration - 0.001:
+            return
+        try:
+            self.piano_session.seek(0.0)
+            self.piano_session.start(
+                delayed=True,
+                delay_seconds=self.piano_start_delay_seconds()
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            self._set_piano_repeat_active(False)
+            print("Error reiniciando repetición MIDI:", error)
+            traceback.print_exc()
 
     def piano_command(self, action, value=None):
         session = self.piano_session
@@ -3928,9 +3967,10 @@ class VideoMapper:
                 raise ValueError("El valor numérico no es válido.")
             if action == "seek" and not 0 <= value <= session.engine.duration:
                 raise ValueError("La posición está fuera de la duración del MIDI.")
-            if action == "speed" and not 0.25 <= value <= 2:
-                raise ValueError("La velocidad debe estar entre 0.25 y 2.")
-        if action in ("play", "restart"):
+            if action == "speed" and not 0.25 <= value <= 2.5:
+                raise ValueError("La velocidad debe estar entre 0.25 y 2.5.")
+        if action in ("play", "restart", "play_repeat"):
+            target_repeat = action == "play_repeat"
             delay_after_stop = bool(getattr(self, "piano_delay_after_stop", False))
             force_delay = action == "restart" or delay_after_stop
             if action == "restart":
@@ -3942,14 +3982,17 @@ class VideoMapper:
                 )
             elif not self.execute_scenes(notify=False):
                 raise ValueError("No se pudo iniciar la salida de escenas.")
+            self._set_piano_repeat_active(target_repeat)
             self.piano_delay_after_stop = False
             if self.piano_dialog is not None:
                 self.piano_dialog.window.grab_release()
         elif action == "pause":
             session.pause()
+            self._set_piano_repeat_active(False)
         elif action == "stop":
             session.stop()
             self.piano_delay_after_stop = True
+            self._set_piano_repeat_active(False)
         elif action == "seek":
             session.seek(value)
         elif action == "speed":
@@ -3988,7 +4031,7 @@ class VideoMapper:
         else:
             raise ValueError("Comando MIDI no válido.")
         self.redraw()
-        return session.get_state()
+        return self._piano_state_payload()
 
     def _ensure_score_editor_runtime(self):
         if not hasattr(self, "score_editor_session") or self.score_editor_session is None:
@@ -7187,7 +7230,7 @@ class VideoMapper:
 
         ports_to_probe = sorted({
             int(local_port),
-            5000
+            8082
         })
 
         probe_targets = []
@@ -7809,7 +7852,7 @@ class VideoMapper:
                 )
                 response = {
                     "ok": True,
-                    "piano": self.piano_session.get_state(),
+                    "piano": self._piano_state_payload(),
                     "midi": {
                         "items": [{
                             "path": item,
@@ -7985,6 +8028,35 @@ class VideoMapper:
                 0,
                 self.root.destroy
             )
+
+            return jsonify({
+                "ok": True
+            })
+
+        @app.route("/api/control/execute-paused", methods=["POST"])
+        def web_execute_paused():
+
+            if not self.ensure_current_project():
+
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            try:
+                started = self.run_on_ui_thread(
+                    lambda: self.execute_scenes(
+                        notify=False,
+                        start_playback=False
+                    )
+                )
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"ok": False, "error": str(error)}), 400
+            if not started:
+                return jsonify({
+                    "ok": False, "error": "No se pudo iniciar la salida de escenas."
+                }), 409
 
             return jsonify({
                 "ok": True
@@ -8434,6 +8506,16 @@ class VideoMapper:
             data = request.get_json(
                 silent=True
             ) or {}
+            commit = data.get(
+                "commit",
+                False
+            )
+
+            if not isinstance(commit, bool):
+                return jsonify({
+                    "ok": False,
+                    "error": "El indicador de commit debe ser booleano."
+                }), 400
 
             points = data.get(
                 "points",
@@ -8467,14 +8549,17 @@ class VideoMapper:
                     for point in points
                 ]
 
-                self.save_project(
-                    notify=False
-                )
+                if commit:
+                    self.save_project(
+                        notify=False
+                    )
 
-            self.schedule_ui_refresh()
+            if commit:
+                self.schedule_ui_refresh()
 
             return jsonify({
-                "ok": True
+                "ok": True,
+                "committed": commit
             })
 
         @app.route(
@@ -8846,7 +8931,7 @@ class VideoMapper:
         @app.route("/api/piano")
         def web_piano_state():
             try:
-                return jsonify(self.piano_session.get_state())
+                return jsonify(self._piano_state_payload())
             except Exception as error:
                 print("Error /api/piano GET:", error)
                 traceback.print_exc()
@@ -8956,7 +9041,61 @@ class VideoMapper:
 
             return jsonify({
                 "score": created,
-                "piano": self.piano_session.get_state()
+                "piano": self._piano_state_payload()
+            })
+
+        @app.route("/api/scores/import-musicxml", methods=["POST"])
+        def web_create_score_from_musicxml():
+            if not self.ensure_current_project():
+                return jsonify({
+                    "ok": False,
+                    "project_required": True,
+                    "error": "Debes abrir o crear un proyecto."
+                }), 409
+
+            uploaded = request.files.get("file")
+            score_name = request.form.get("name", "")
+            if uploaded is None or not uploaded.filename:
+                return jsonify({"error": "Debes subir un archivo MusicXML."}), 400
+
+            extension = os.path.splitext(uploaded.filename)[1].lower()
+            if extension not in (".musicxml", ".xml", ".mxl"):
+                return jsonify({"error": "Seleccioná un archivo .musicxml, .xml o .mxl."}), 400
+
+            temp_file = tempfile.NamedTemporaryFile(
+                delete=False,
+                suffix=extension
+            )
+            temp_path = temp_file.name
+            temp_file.close()
+
+            try:
+                uploaded.save(temp_path)
+
+                def import_in_ui():
+                    with self.web_lock:
+                        return self.piano_session.create_score_from_musicxml(
+                            temp_path,
+                            score_name
+                        )
+
+                created = self.run_on_ui_thread(import_in_ui)
+                self.run_on_ui_thread(self.piano_session.save_project)
+                self.schedule_ui_refresh()
+            except FileNotFoundError as error:
+                return jsonify({"error": str(error)}), 404
+            except (OSError, ValueError, RuntimeError) as error:
+                return jsonify({"error": str(error)}), 400
+            finally:
+                if os.path.isfile(temp_path):
+                    try:
+                        os.remove(temp_path)
+                    except OSError as error:
+                        print("No se pudo limpiar archivo temporal de MusicXML:", error)
+
+            return jsonify({
+                "score": created,
+                "piano": self._piano_state_payload()
             })
 
         @app.route("/api/scores/<score_id>")
@@ -9005,7 +9144,7 @@ class VideoMapper:
                 self.schedule_ui_refresh()
             except (OSError, ValueError, RuntimeError) as error:
                 return jsonify({"error": str(error)}), 400
-            return jsonify(self.piano_session.get_state())
+            return jsonify(self._piano_state_payload())
 
     def safe_upload_filename(
         self,
@@ -9131,6 +9270,10 @@ class VideoMapper:
             "right_color",
             "right_upcoming_color",
             "right_active_color",
+            "left_black_upcoming_color",
+            "left_black_active_color",
+            "right_black_upcoming_color",
+            "right_black_active_color",
             "incorrect_color",
             "show_note_names",
             "show_midi_numbers",
@@ -9151,6 +9294,7 @@ class VideoMapper:
             "anticipation_seconds",
             "anticipation_scale",
             "keyboard_entry_zone_eighths",
+            "keyboard_upcoming_segment_gap_pixels",
             "white_key_width_offset_percent",
             "black_key_width_offset_percent",
             "note_spacing",
@@ -9178,6 +9322,10 @@ class VideoMapper:
             "right_color",
             "right_upcoming_color",
             "right_active_color",
+            "left_black_upcoming_color",
+            "left_black_active_color",
+            "right_black_upcoming_color",
+            "right_black_active_color",
             "incorrect_color"
         )
         for key in color_keys:
@@ -9252,6 +9400,7 @@ class VideoMapper:
             "left_max_pitch",
             "keyboard_semitone_offset",
             "keyboard_entry_zone_eighths",
+            "keyboard_upcoming_segment_gap_pixels",
             "metronome_bpm"
         )
         for key in int_keys:
@@ -9325,6 +9474,8 @@ class VideoMapper:
             raise ValueError("anticipation_scale debe estar entre 0.1 y 5.")
         if not 1 <= merged["keyboard_entry_zone_eighths"] <= 7:
             raise ValueError("keyboard_entry_zone_eighths debe estar entre 1 y 7.")
+        if not 0 <= merged["keyboard_upcoming_segment_gap_pixels"] <= 12:
+            raise ValueError("keyboard_upcoming_segment_gap_pixels debe estar entre 0 y 12.")
         if not -50.0 <= merged["white_key_width_offset_percent"] <= 50.0:
             raise ValueError("white_key_width_offset_percent debe estar entre -50 y 50.")
         if not -50.0 <= merged["black_key_width_offset_percent"] <= 50.0:
@@ -9484,7 +9635,7 @@ class VideoMapper:
                     }
                     for project in self.get_project_list()
                 ],
-                "piano": self.piano_session.get_state()
+                "piano": self._piano_state_payload()
             }
 
     def web_stream_frames(self):
@@ -9606,7 +9757,7 @@ class VideoMapper:
     # REPRODUCCIÓN
     # =========================================================
 
-    def execute_scenes(self, notify=True):
+    def execute_scenes(self, notify=True, start_playback=True):
 
         if not self.require_project_for_desktop_action():
             return False
@@ -9625,17 +9776,21 @@ class VideoMapper:
         self.score_editor_force_visual = False
 
         if self.piano_session.loaded:
-            try:
-                self.piano_session.start(
-                    delayed=True,
-                    delay_seconds=self.piano_start_delay_seconds()
-                )
-                self.piano_delay_after_stop = False
-            except (OSError, ValueError, RuntimeError) as error:
-                if not notify:
-                    raise
-                messagebox.showerror("Piano MIDI", str(error))
-                return False
+            if start_playback:
+                try:
+                    self.piano_session.start(
+                        delayed=True,
+                        delay_seconds=self.piano_start_delay_seconds()
+                    )
+                    self.piano_delay_after_stop = False
+                except (OSError, ValueError, RuntimeError) as error:
+                    if not notify:
+                        raise
+                    messagebox.showerror("Piano MIDI", str(error))
+                    return False
+            else:
+                self.piano_session.stop()
+                self.piano_delay_after_stop = True
 
         self.execution_mode = True
 
@@ -9701,6 +9856,7 @@ class VideoMapper:
         self.root.lift()
 
     def stop_execution_workers(self):
+        self._set_piano_repeat_active(False)
         self.close_piano_controls()
         self.piano_session.stop()
         if hasattr(self, "score_editor_session") and self.score_editor_session is not None:

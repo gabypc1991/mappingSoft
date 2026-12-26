@@ -73,9 +73,21 @@ def render_anticipation(width, height, notes, now, settings, hands, selected_tra
 
         hand = hands.get(note.pitch, "right")
         if note.start <= now < note.end:
-            color = hand_state_color(settings, hand, "active")
+            color = hand_state_color(
+                settings,
+                hand,
+                "active",
+                pitch=note.pitch,
+                use_black_key_variant=True
+            )
         elif remaining <= 0.5:
-            color = hand_state_color(settings, hand, "upcoming")
+            color = hand_state_color(
+                settings,
+                hand,
+                "upcoming",
+                pitch=note.pitch,
+                use_black_key_variant=True
+            )
         else:
             color = hex_to_bgr(settings.left_color if hand == "left" else settings.right_color)
         cv2.rectangle(image, start_point, end_point, color, -1)
