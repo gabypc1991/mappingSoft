@@ -30,8 +30,10 @@ El editor web permite configurar claves por partitura (superior e inferior:
 Sol/Fa/Do) y muestra íconos de clave para cada pentagrama con mayor separación
 visual entre manos.
 Los símbolos de partitura (claves, notas y silencios) intentan cargarse desde
-`static/assets/score-symbols/*.png` (19 archivos monocromo, incluyendo bemol y sostenido); si falta alguno,
+`static/assets/score-symbols/*` (19 PNG monocromo + 1 SVG vectorial para el corchete de grupo, incluyendo bemol y sostenido); si falta alguno,
 el render usa automáticamente el dibujo vectorial/textual previo como fallback.
+Además, en la hoja principal cada sistema muestra un corchete de agrupación de
+ambos pentagramas con numeración global en negrita.
 Cuando la fuente activa es una partitura y se entra en ejecución web, el panel
 principal muestra dos páginas en paralelo (o una en modo vertical) ocupando el
 ancho disponible, con scroll vertical independiente por hoja y navegación manual temporal

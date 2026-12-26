@@ -357,6 +357,42 @@ async function run() {
     right_upcoming_color: "#a8dcff",
     right_active_color: "#0066ff"
   };
+  const markerLabels = [];
+  const markerContext = {
+    save() {},
+    restore() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    fillText(value) { markerLabels.push(String(value)); },
+    set strokeStyle(_value) {},
+    set lineWidth(_value) {},
+    set lineCap(_value) {},
+    set lineJoin(_value) {},
+    set fillStyle(_value) {},
+    set font(_value) {},
+    set textAlign(_value) {},
+    set textBaseline(_value) {}
+  };
+  if (typeof context.safeColor !== "function") {
+    context.safeColor = (value, fallback = "") => {
+      if (typeof value === "string" && value.trim()) {
+        return value;
+      }
+      return String(fallback || "");
+    };
+  }
+  context.drawScoreStaffGroupMarker(markerContext, {
+    trebleTop: 80,
+    bassBottom: 170,
+    staffLineLeft: 60,
+    spacing: 10,
+    systemGlobalIndex: 3
+  }, {
+    symbolScale: 1
+  });
+  assert.deepEqual(markerLabels, ["4"]);
   assert.equal(context.scoreStemDownFromStep(3), false);
   assert.equal(context.scoreStemDownFromStep(4), true);
   assert.equal(context.scoreEventStemDown({}, 5), true);

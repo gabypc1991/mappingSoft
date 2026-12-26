@@ -165,6 +165,7 @@ const SCORE_SYMBOL_FILES = {
   clef_sol: "clef_sol.png",
   clef_fa: "clef_fa.png",
   clef_do: "clef_do.png",
+  staff_bracket: "staff_bracket.svg",
   note_whole: "note_whole.png",
   note_half: "note_half.png",
   note_quarter: "note_quarter.png",
@@ -5707,6 +5708,68 @@ function drawClefOnStaff(context, x, y, clefValue, symbolScale = 1) {
   );
 }
 
+function drawScoreStaffGroupMarker(context, geometry, options = {}) {
+  if (!context || !geometry) {
+    return;
+  }
+  const scale = Math.max(0.5, Math.min(1.5, Number(options.symbolScale) || 1));
+  const spacing = Math.max(1, Number(geometry.spacing) || 8);
+  const groupTop = Number(geometry.trebleTop) || 0;
+  const groupBottom = Number(geometry.bassBottom) || 0;
+  const groupCenterY = (groupTop + groupBottom) * 0.5;
+  const groupHeight = Math.max(24, groupBottom - groupTop);
+  const bracketHeight = Math.max(30, groupHeight + spacing * 0.5);
+  const bracketCenterX = Number(geometry.staffLineLeft) - Math.max(12, spacing * 1.5 * scale);
+  const labelOffsetX = Math.max(12, spacing * 2.0 * scale);
+  const label = String(Math.max(1, Math.trunc(Number(geometry.systemGlobalIndex) || 0) + 1));
+
+  drawScoreSymbol(
+    context,
+    "staff_bracket",
+    bracketCenterX,
+    groupCenterY,
+    bracketHeight,
+    () => {
+      const hookLength = Math.max(5, spacing * 0.7 * scale);
+      const hookInset = Math.max(1.5, spacing * 0.2 * scale);
+      const halfHeight = bracketHeight * 0.5;
+      const topY = groupCenterY - halfHeight;
+      const bottomY = groupCenterY + halfHeight;
+      context.save();
+      context.strokeStyle = "#2f2f2f";
+      context.lineWidth = Math.max(1.8, spacing * 0.32 * scale);
+      context.lineCap = "round";
+      context.lineJoin = "round";
+      context.beginPath();
+      context.moveTo(bracketCenterX, topY + hookInset);
+      context.lineTo(bracketCenterX, bottomY - hookInset);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(bracketCenterX, topY + hookInset);
+      context.lineTo(bracketCenterX - hookLength, topY + hookInset);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(bracketCenterX, bottomY - hookInset);
+      context.lineTo(bracketCenterX - hookLength, bottomY - hookInset);
+      context.stroke();
+      context.restore();
+    },
+    {
+      tintColor: "#2f2f2f",
+      anchorXRatio: 0.58,
+      anchorYRatio: 0.5
+    }
+  );
+
+  context.save();
+  context.fillStyle = "#2f2f2f";
+  context.font = "700 " + String(Math.max(12, Math.round(spacing * 1.35 * scale))) + "px Segoe UI";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText(label, bracketCenterX - labelOffsetX, groupCenterY);
+  context.restore();
+}
+
 function scoreSnapStepBeatsForEditor(score, noteTypeKey, typeMap) {
   const noteInfo = (typeMap && typeMap[noteTypeKey]) || {};
   const noteStep = Math.max(0.0625, Number(noteInfo.beats) || 1);
@@ -6421,6 +6484,16 @@ function drawScorePage(context, score, page, options = {}) {
       context.lineTo(xRight, y);
       context.stroke();
     }
+
+    drawScoreStaffGroupMarker(context, {
+      trebleTop,
+      bassBottom,
+      staffLineLeft,
+      spacing,
+      systemGlobalIndex
+    }, {
+      symbolScale
+    });
 
     drawClefOnStaff(
       context,
