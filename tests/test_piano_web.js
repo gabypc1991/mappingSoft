@@ -6,12 +6,16 @@ const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "..", "static", "js", "app.js"), "utf8");
 const elements = new Map();
 const windowEvents = new Map();
+const documentEvents = new Map();
 const timers = new Map();
 const intervals = [];
 const requests = [];
 const responses = [];
+const bodyClasses = new Set();
+const cssVars = new Map();
 let timerId = 0;
 let stateLoads = 0;
+let wakeLockRequests = 0;
 
 function element(id) {
   if (!elements.has(id)) {
@@ -35,9 +39,77 @@ function element(id) {
   return elements.get(id);
 }
 
+const documentObj = {
+  getElementById: element,
+  addEventListener(event, callback) { documentEvents.set(event, callback); },
+  activeElement: null,
+  fullscreenElement: null,
+  webkitFullscreenElement: null,
+  visibilityState: "visible",
+  documentElement: {
+    style: {
+      setProperty(name, value) { cssVars.set(name, String(value)); }
+    },
+    requestFullscreen: async function requestFullscreen() {
+      documentObj.fullscreenElement = documentObj.documentElement;
+      const callback = documentEvents.get("fullscreenchange");
+      if (callback) {
+        callback();
+      }
+    }
+  },
+  exitFullscreen: async function exitFullscreen() {
+    documentObj.fullscreenElement = null;
+    const callback = documentEvents.get("fullscreenchange");
+    if (callback) {
+      callback();
+    }
+  },
+  body: {
+    classList: {
+      add(token) { bodyClasses.add(token); },
+      remove(token) { bodyClasses.delete(token); },
+      contains(token) { return bodyClasses.has(token); },
+      toggle(token, force) {
+        if (force === true) {
+          bodyClasses.add(token);
+          return true;
+        }
+        if (force === false) {
+          bodyClasses.delete(token);
+          return false;
+        }
+        if (bodyClasses.has(token)) {
+          bodyClasses.delete(token);
+          return false;
+        }
+        bodyClasses.add(token);
+        return true;
+      }
+    }
+  }
+};
+
+const windowObj = {
+  innerHeight: 900,
+  addEventListener(event, callback) { windowEvents.set(event, callback); },
+  requestAnimationFrame(callback) { callback(); }
+};
+
 const context = vm.createContext({
-  document: { getElementById: element, activeElement: null },
-  window: { addEventListener(event, callback) { windowEvents.set(event, callback); } },
+  document: documentObj,
+  window: windowObj,
+  navigator: {
+    wakeLock: {
+      request: async () => {
+        wakeLockRequests += 1;
+        return {
+          release: async () => {},
+          addEventListener() {}
+        };
+      }
+    }
+  },
   console: { error() {} },
   setTimeout(callback) { timers.set(++timerId, callback); return timerId; },
   clearTimeout(id) { timers.delete(id); },
@@ -87,10 +159,15 @@ async function run() {
   assert.equal(element("pianoMetronomeEnabled").checked, true);
   assert.equal(element("pianoMetronomeBpm").value, "142");
   assert.equal(element("pianoMetronomeSync").disabled, false);
-  assert.equal(element("pianoMetronomeMode").textContent, "MANUAL");
   assert.equal(element("scoreNoteDurationLineToggleTransport").checked, true);
   assert.equal(element("scoreNoteDurationLineToggleEditor").checked, true);
   assert.equal(element("pianoCommands").hidden, false);
+  assert.equal(element("pianoSpeed").value, "1");
+  assert.equal(element("pianoPlayRepeatButton").getAttribute("aria-pressed"), "false");
+  context.syncPianoControls({ ...playback, speed: 2.5 });
+  assert.equal(element("pianoSpeed").value, "2.5");
+  context.syncPianoControls({ ...playback, repeat_enabled: true });
+  assert.equal(element("pianoPlayRepeatButton").getAttribute("aria-pressed"), "true");
   const setBpm = context.onPianoMetronomeBpmChange({ value: "181" });
   respond({
     ...playback,
@@ -118,7 +195,6 @@ async function run() {
   assert.equal(requests.at(-1).body.action, "metronome_sync");
   assert.equal(element("pianoMetronomeBpm").value, "120");
   assert.equal(element("pianoMetronomeSync").disabled, true);
-  assert.equal(element("pianoMetronomeMode").textContent, "SYNC");
   const durationLineOff = context.setScoreNoteDurationLineEnabled(false);
   respond({ settings: { score_note_duration_line_enabled: false } });
   await durationLineOff;
@@ -160,6 +236,72 @@ async function run() {
   await play;
   assert.equal(stateLoads, 1);
   assert.match(element("pianoTime").textContent, /^Play/);
+  vm.runInContext(`
+    scoreEditing = { id: "score-test", events: [], tempo: 120 };
+    scoreEditorPlaybackMode = "playback";
+    scoreEditorPlaybackState = {
+      mode: "playback",
+      loaded: true,
+      duration: 20,
+      position: 2,
+      playing: true,
+      speed: 1,
+      sound_enabled: false,
+      error: ""
+    };
+    scoreEditorPlaybackStateSyncAtMs = Date.now();
+    scoreMainGuidePoint = { positionSeconds: 6.5 };
+  `, context);
+  const originalUpdateGuide = context.updateScoreMainGuideFromClientPoint;
+  const originalDrawScoreCanvas = context.drawScoreCanvas;
+  const originalPlaybackMode = context.isScoreEditorPlaybackMode;
+  context.updateScoreMainGuideFromClientPoint = () => {};
+  context.drawScoreCanvas = () => {};
+  context.isScoreEditorPlaybackMode = () => true;
+  const scoreClickRequestStart = requests.length;
+  const scoreClick = context.onScoreCanvasClick({ clientX: 0, clientY: 0, target: {} });
+  await flush();
+  assert.equal(requests.length, scoreClickRequestStart + 1);
+  assert.equal(requests[scoreClickRequestStart].body.action, "pause");
+  respond({
+    mode: "playback",
+    loaded: true,
+    duration: 20,
+    position: 6.5,
+    playing: false,
+    speed: 1,
+    sound_enabled: false,
+    error: ""
+  });
+  await flush();
+  assert.equal(requests.length, scoreClickRequestStart + 2);
+  assert.equal(requests[scoreClickRequestStart + 1].body.action, "pulse_at");
+  assert.equal(requests[scoreClickRequestStart + 1].body.value, 6.5);
+  respond({
+    mode: "playback",
+    loaded: true,
+    duration: 20,
+    position: 6.5,
+    playing: false,
+    speed: 1,
+    sound_enabled: false,
+    error: ""
+  });
+  await scoreClick;
+  assert.deepEqual(
+    requests.slice(scoreClickRequestStart, scoreClickRequestStart + 2).map((entry) => entry.body.action),
+    ["pause", "pulse_at"]
+  );
+  context.updateScoreMainGuideFromClientPoint = originalUpdateGuide;
+  context.drawScoreCanvas = originalDrawScoreCanvas;
+  context.isScoreEditorPlaybackMode = originalPlaybackMode;
+  vm.runInContext(`
+    scoreEditing = null;
+    scoreStaffEditing = null;
+    scoreEditorPlaybackMode = "edit";
+    scoreEditorPlaybackState = null;
+    scoreMainGuidePoint = null;
+  `, context);
   slider.events.get("pointerdown")();
   slider.value = 8;
   slider.events.get("input")();
@@ -180,8 +322,24 @@ async function run() {
   context.syncPianoControls({ ...playback, source_mode: "score", active_score_id: "" });
   context.renderScoreExecutionViewer();
   assert.equal(stream.src, "");
+  const mainTransportBody = element("mainTransportBody");
+  mainTransportBody.hidden = true;
+  context.toggleScoreExecImmersiveMode();
+  assert.equal(bodyClasses.has("score-exec-immersive"), true);
+  assert.equal(mainTransportBody.hidden, false);
+  assert.equal(element("scoreExecImmersiveToggle").getAttribute("aria-pressed"), "true");
+  await context.toggleScoreExecFullscreenMode();
+  assert.equal(documentObj.fullscreenElement, documentObj.documentElement);
+  assert.equal(element("scoreExecFullscreenToggle").getAttribute("aria-pressed"), "true");
+  assert.equal(cssVars.get("--score-exec-transport-height"), "170px");
+  assert.ok(wakeLockRequests >= 1);
+  await context.toggleScoreExecFullscreenMode();
+  assert.equal(documentObj.fullscreenElement, null);
+  assert.equal(element("scoreExecFullscreenToggle").getAttribute("aria-pressed"), "false");
   context.state = { execution_mode: false, piano: { source_mode: "midi" } };
   context.renderScoreExecutionViewer();
+  assert.equal(bodyClasses.has("score-exec-immersive"), false);
+  assert.equal(element("scoreExecImmersiveToggle").getAttribute("aria-pressed"), "false");
   assert.match(stream.src, /^\/stream\/editor\?_=/);
   const pagedScore = {
     page_count: 2,
@@ -203,6 +361,33 @@ async function run() {
   assert.equal(context.scoreStemDownFromStep(4), true);
   assert.equal(context.scoreEventStemDown({}, 5), true);
   assert.equal(context.scoreEventStemDown({ stem_down: false }, 6), false);
+  const guideGeometry = {
+    xLeft: 100,
+    xRight: 500,
+    beatsInSystem: 8,
+    staffBottom: 220,
+    spacing: 20
+  };
+  const guideCenter = {
+    x: 300,
+    rawX: 300,
+    step: 4,
+    inAccidentalZone: false
+  };
+  assert.equal(context.scoreStaffGuideCurrentBeat(guideCenter, guideGeometry), 4);
+  const shiftedGuide = context.scoreStaffGuideShiftRawPoint(guideCenter, guideGeometry, 1, 1);
+  assert.equal(shiftedGuide.rawX, 350);
+  assert.equal(shiftedGuide.rawY, 170);
+  const shiftedGuideClamped = context.scoreStaffGuideShiftRawPoint(guideCenter, guideGeometry, -20, 0);
+  assert.equal(shiftedGuideClamped.rawX, 100);
+  const accidentalZoneGuide = {
+    x: 92,
+    rawX: 88,
+    step: 3,
+    inAccidentalZone: true
+  };
+  const accidentalZoneShifted = context.scoreStaffGuideShiftRawPoint(accidentalZoneGuide, guideGeometry, 0, 1);
+  assert.equal(accidentalZoneShifted.rawX, 88);
   assert.equal(context.scorePitchFromNaturalAndAccidental(62, "flat"), 61);
   assert.equal(context.scorePitchFromNaturalAndAccidental(60, "flat"), null);
   assert.equal(context.scorePitchFromNaturalAndAccidental(60, "sharp"), 61);

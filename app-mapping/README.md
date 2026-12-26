@@ -6,7 +6,7 @@ respondan el endpoint `GET /api/ping` de MappingSoft (`service:
 
 ## Flujo
 
-1. Presionar **Escanear** (usa puerto estándar `5000`).
+1. Presionar **Escanear** (usa puerto estándar `8082`).
 2. La app lista `host`, `ip` y `port` de los dispositivos detectados.
 3. Tap sobre un dispositivo para abrir `http://ip_encontrada:puerto_encontrado` en el navegador.
 

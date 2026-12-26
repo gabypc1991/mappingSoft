@@ -70,7 +70,7 @@ class MidiEngine:
                 self._started_at = None
 
     def set_speed(self, speed):
-        value = max(0.25, min(2.0, float(speed)))
+        value = max(0.25, min(2.5, float(speed)))
         with self._lock:
             was_playing = self._playing
             if was_playing and self._started_at is not None:

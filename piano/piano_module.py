@@ -6,6 +6,8 @@ import os
 import shutil
 import threading
 import time
+import zipfile
+import xml.etree.ElementTree as ET
 
 import cv2
 
@@ -1172,6 +1174,544 @@ class PianoSession:
                 "velocity": 84
             })
             position_unit += fallback_unit
+
+    @staticmethod
+    def _musicxml_strip_namespaces(root):
+        for element in root.iter():
+            if isinstance(element.tag, str) and "}" in element.tag:
+                element.tag = element.tag.split("}", 1)[1]
+        return root
+
+    @staticmethod
+    def _musicxml_open_root(source_path):
+        extension = os.path.splitext(source_path)[1].lower()
+        if extension == ".mxl":
+            with zipfile.ZipFile(source_path, "r") as archive:
+                xml_bytes = None
+                if "META-INF/container.xml" in archive.namelist():
+                    container_tree = ET.fromstring(archive.read("META-INF/container.xml"))
+                    for root_file in container_tree.iter():
+                        if (
+                            isinstance(root_file.tag, str)
+                            and root_file.tag.endswith("rootfile")
+                            and root_file.attrib.get("full-path")
+                        ):
+                            candidate = root_file.attrib["full-path"]
+                            if candidate in archive.namelist():
+                                xml_bytes = archive.read(candidate)
+                                break
+                if xml_bytes is None:
+                    for name in archive.namelist():
+                        lowered = name.lower()
+                        if lowered.endswith(".xml") and not lowered.startswith("meta-inf/"):
+                            xml_bytes = archive.read(name)
+                            break
+                if xml_bytes is None:
+                    raise ValueError("El archivo .mxl no contiene un MusicXML válido.")
+                root = ET.fromstring(xml_bytes)
+                return PianoSession._musicxml_strip_namespaces(root)
+
+        tree = ET.parse(source_path)
+        return PianoSession._musicxml_strip_namespaces(tree.getroot())
+
+    @staticmethod
+    def _musicxml_read_tie_flags(note_node):
+        start = False
+        stop = False
+        for tie in note_node.findall("tie"):
+            tie_type = str(tie.attrib.get("type", "")).strip().lower()
+            if tie_type == "start":
+                start = True
+            elif tie_type == "stop":
+                stop = True
+        notations = note_node.find("notations")
+        if notations is not None:
+            for tied in notations.findall("tied"):
+                tie_type = str(tied.attrib.get("type", "")).strip().lower()
+                if tie_type == "start":
+                    start = True
+                elif tie_type == "stop":
+                    stop = True
+        return start, stop
+
+    @staticmethod
+    def _musicxml_pitch_from_note(note_node):
+        pitch_node = note_node.find("pitch")
+        if pitch_node is None:
+            return None, None
+        step = str(pitch_node.findtext("step", "")).strip().upper()
+        if step not in ("C", "D", "E", "F", "G", "A", "B"):
+            return None, None
+        octave_text = pitch_node.findtext("octave", "")
+        try:
+            octave = int(str(octave_text).strip())
+        except (TypeError, ValueError):
+            return None, None
+        alter_text = pitch_node.findtext("alter", "")
+        try:
+            alter = int(round(float(str(alter_text).strip()))) if str(alter_text).strip() else 0
+        except (TypeError, ValueError):
+            alter = 0
+        semitone_map = {
+            "C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11
+        }
+        pitch = (octave + 1) * 12 + semitone_map[step] + alter
+        pitch = max(0, min(127, int(pitch)))
+        if alter < 0:
+            accidental = "flat"
+        elif alter > 0:
+            accidental = "sharp"
+        elif pitch % 12 in (1, 3, 6, 8, 10):
+            accidental = "flat"
+        else:
+            accidental = "natural"
+        return pitch, accidental
+
+    @staticmethod
+    def _musicxml_measure_repeat_markers(measure_node):
+        has_forward = False
+        backward_times = None
+        for barline in measure_node.findall("barline"):
+            repeat_node = barline.find("repeat")
+            if repeat_node is None:
+                continue
+            direction = str(repeat_node.attrib.get("direction", "")).strip().lower()
+            if direction == "forward":
+                has_forward = True
+            elif direction == "backward":
+                times_text = repeat_node.attrib.get("times", "")
+                try:
+                    candidate = int(str(times_text).strip())
+                except (TypeError, ValueError):
+                    candidate = None
+                if candidate is not None and candidate >= 2:
+                    backward_times = candidate
+                elif backward_times is None:
+                    backward_times = 2
+        return has_forward, backward_times
+
+    @staticmethod
+    def _musicxml_build_repeat_sequence(measures):
+        total = len(measures)
+        if total <= 0:
+            return []
+        sequence = []
+        repeat_start = 0
+        repeat_counts = {}
+        index = 0
+        guard = 0
+        max_iterations = max(64, total * 16)
+        while 0 <= index < total and guard < max_iterations:
+            guard += 1
+            sequence.append(index)
+            measure = measures[index]
+            has_forward, backward_times = PianoSession._musicxml_measure_repeat_markers(measure)
+            if has_forward:
+                repeat_start = index
+            if backward_times is not None:
+                key = (repeat_start, index)
+                repeats_done = repeat_counts.get(key, 0)
+                repeats_expected = max(1, int(backward_times) - 1)
+                if repeats_done < repeats_expected:
+                    repeat_counts[key] = repeats_done + 1
+                    index = repeat_start
+                    continue
+            index += 1
+        if guard >= max_iterations:
+            return list(range(total))
+        return sequence
+
+    def create_score_from_musicxml(self, source_path, score_name=None):
+        with self._lock:
+            if not isinstance(source_path, str) or not source_path.strip():
+                raise ValueError("Seleccioná un archivo MusicXML válido.")
+            absolute_source = os.path.abspath(source_path)
+            if not os.path.isfile(absolute_source):
+                raise FileNotFoundError("No se encontró el archivo MusicXML seleccionado.")
+            extension = os.path.splitext(absolute_source)[1].lower()
+            if extension not in (".musicxml", ".xml", ".mxl"):
+                raise ValueError("Seleccioná un archivo .musicxml, .xml o .mxl.")
+
+            try:
+                root = self._musicxml_open_root(absolute_source)
+            except ET.ParseError as error:
+                raise ValueError(f"No se pudo leer el MusicXML: {error}") from error
+            except zipfile.BadZipFile as error:
+                raise ValueError(f"El archivo .mxl es inválido: {error}") from error
+
+            if root.tag not in ("score-partwise",):
+                raise ValueError("Solo se admite MusicXML de tipo score-partwise.")
+
+            part_nodes = root.findall("part")
+            if not part_nodes:
+                raise ValueError("El MusicXML no contiene partes para convertir.")
+
+            filename = os.path.splitext(os.path.basename(absolute_source))[0]
+            name = filename
+            if isinstance(score_name, str) and score_name.strip():
+                name = score_name.strip()
+            score = default_score(name)
+
+            detected_tempo = None
+            for sound_node in root.iter("sound"):
+                tempo_text = sound_node.attrib.get("tempo")
+                if tempo_text is None:
+                    continue
+                try:
+                    candidate = float(str(tempo_text).strip())
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(candidate) and candidate > 0:
+                    detected_tempo = candidate
+                    break
+            if detected_tempo is not None:
+                score["tempo"] = max(20, min(280, int(round(detected_tempo))))
+
+            default_signature = list(score["time_signature"])
+            for part_node in part_nodes:
+                for measure_node in part_node.findall("measure"):
+                    attributes_node = measure_node.find("attributes")
+                    if attributes_node is None:
+                        continue
+                    time_node = attributes_node.find("time")
+                    if time_node is None:
+                        continue
+                    beats_text = time_node.findtext("beats", "")
+                    beat_type_text = time_node.findtext("beat-type", "")
+                    try:
+                        beats_value = int(str(beats_text).strip())
+                        beat_type_value = int(str(beat_type_text).strip())
+                    except (TypeError, ValueError):
+                        continue
+                    if beats_value > 0 and beat_type_value in (1, 2, 4, 8, 16, 32, 64):
+                        default_signature = [beats_value, beat_type_value]
+                        break
+                if default_signature != list(score["time_signature"]):
+                    break
+            score["time_signature"] = default_signature
+
+            note_type_choices = [
+                (key, beats)
+                for key, _label, beats, is_rest in NOTE_TYPES
+                if not is_rest
+            ]
+            quantization_step = 0.0625
+            quantization_units_per_beat = max(1, int(round(1.0 / quantization_step)))
+            rest_type_units_desc = sorted(
+                [
+                    (key, max(1, int(round(beats * quantization_units_per_beat))))
+                    for key, _label, beats, is_rest in NOTE_TYPES
+                    if is_rest
+                ],
+                key=lambda item: item[1],
+                reverse=True
+            )
+            measure_units = max(
+                1,
+                int(round(beats_per_measure(score["time_signature"]) * quantization_units_per_beat))
+            )
+            page_span = beats_per_page(
+                score["time_signature"],
+                systems_per_page(score)
+            )
+
+            part_measures = [part_node.findall("measure") for part_node in part_nodes]
+            lead_measures = part_measures[0]
+            repeat_sequence = self._musicxml_build_repeat_sequence(lead_measures)
+            if not repeat_sequence:
+                raise ValueError("El MusicXML no contiene compases para convertir.")
+
+            resolved_states = []
+            default_beats = max(1, int(score["time_signature"][0]))
+            default_beat_type = int(score["time_signature"][1])
+            for measures in part_measures:
+                part_states = []
+                divisions = 1
+                beats = default_beats
+                beat_type = default_beat_type
+                for measure in measures:
+                    attributes_node = measure.find("attributes")
+                    if attributes_node is not None:
+                        divisions_text = attributes_node.findtext("divisions", "")
+                        if str(divisions_text).strip():
+                            try:
+                                divisions = max(1, int(float(str(divisions_text).strip())))
+                            except (TypeError, ValueError):
+                                divisions = max(1, divisions)
+                        time_node = attributes_node.find("time")
+                        if time_node is not None:
+                            beats_text = time_node.findtext("beats", "")
+                            beat_type_text = time_node.findtext("beat-type", "")
+                            try:
+                                beats_candidate = int(str(beats_text).strip())
+                                beat_type_candidate = int(str(beat_type_text).strip())
+                            except (TypeError, ValueError):
+                                beats_candidate = beats
+                                beat_type_candidate = beat_type
+                            if beats_candidate > 0:
+                                beats = beats_candidate
+                            if beat_type_candidate in (1, 2, 4, 8, 16, 32, 64):
+                                beat_type = beat_type_candidate
+                    part_states.append({
+                        "divisions": max(1, divisions),
+                        "beats": max(1, beats),
+                        "beat_type": beat_type if beat_type in (1, 2, 4, 8, 16, 32, 64) else 4
+                    })
+                resolved_states.append(part_states)
+
+            events_absolute = []
+            occupied_units_by_staff = {"treble": [], "bass": []}
+            global_end_unit = 0
+            absolute_beat_cursor = 0.0
+            active_ties = {}
+
+            for measure_index in repeat_sequence:
+                lead_state = (
+                    resolved_states[0][measure_index]
+                    if resolved_states and measure_index < len(resolved_states[0])
+                    else {"beats": default_beats, "beat_type": default_beat_type}
+                )
+                base_measure_beats = (
+                    float(lead_state["beats"]) * (4.0 / max(1.0, float(lead_state["beat_type"])))
+                )
+                measure_span = max(0.0, base_measure_beats)
+
+                for part_index, measures in enumerate(part_measures):
+                    if measure_index >= len(measures):
+                        continue
+                    measure = measures[measure_index]
+                    state = resolved_states[part_index][measure_index]
+                    divisions = max(1, int(state["divisions"]))
+                    cursor_by_voice = {}
+                    last_note_start_by_voice = {}
+                    local_max_beat = 0.0
+
+                    for item in list(measure):
+                        tag = item.tag
+                        if tag == "backup":
+                            duration_text = item.findtext("duration", "")
+                            try:
+                                duration_div = max(0.0, float(str(duration_text).strip()))
+                            except (TypeError, ValueError):
+                                duration_div = 0.0
+                            voice = 1
+                            voice_text = item.findtext("voice", "")
+                            if str(voice_text).strip():
+                                try:
+                                    voice = max(1, int(float(str(voice_text).strip())))
+                                except (TypeError, ValueError):
+                                    voice = 1
+                            cursor_by_voice[voice] = max(
+                                0.0,
+                                float(cursor_by_voice.get(voice, 0.0)) - (duration_div / divisions)
+                            )
+                            continue
+                        if tag == "forward":
+                            duration_text = item.findtext("duration", "")
+                            try:
+                                duration_div = max(0.0, float(str(duration_text).strip()))
+                            except (TypeError, ValueError):
+                                duration_div = 0.0
+                            voice = 1
+                            voice_text = item.findtext("voice", "")
+                            if str(voice_text).strip():
+                                try:
+                                    voice = max(1, int(float(str(voice_text).strip())))
+                                except (TypeError, ValueError):
+                                    voice = 1
+                            cursor_by_voice[voice] = float(cursor_by_voice.get(voice, 0.0)) + (duration_div / divisions)
+                            local_max_beat = max(local_max_beat, cursor_by_voice[voice])
+                            continue
+                        if tag != "note":
+                            continue
+
+                        if item.find("grace") is not None:
+                            continue
+
+                        voice_text = item.findtext("voice", "")
+                        try:
+                            voice = max(1, int(float(str(voice_text).strip())))
+                        except (TypeError, ValueError):
+                            voice = 1
+                        is_chord = item.find("chord") is not None
+                        start_in_measure = float(cursor_by_voice.get(voice, 0.0))
+                        if is_chord:
+                            start_in_measure = float(last_note_start_by_voice.get(voice, start_in_measure))
+
+                        duration_text = item.findtext("duration", "")
+                        duration_beats = 0.0
+                        if str(duration_text).strip():
+                            try:
+                                duration_div = max(0.0, float(str(duration_text).strip()))
+                                duration_beats = duration_div / divisions
+                            except (TypeError, ValueError):
+                                duration_beats = 0.0
+                        if duration_beats <= 0.0:
+                            type_value = str(item.findtext("type", "")).strip().lower()
+                            mapped = NOTE_TYPE_MAP.get(type_value)
+                            if mapped is not None:
+                                duration_beats = float(mapped["beats"])
+                        if duration_beats <= 0.0:
+                            continue
+
+                        if not is_chord:
+                            cursor_by_voice[voice] = start_in_measure + duration_beats
+                        last_note_start_by_voice[voice] = start_in_measure
+                        local_max_beat = max(local_max_beat, start_in_measure + duration_beats)
+
+                        is_rest = item.find("rest") is not None
+                        if is_rest:
+                            continue
+
+                        pitch, accidental = self._musicxml_pitch_from_note(item)
+                        if pitch is None:
+                            continue
+
+                        staff_node = item.find("staff")
+                        if staff_node is not None and str(staff_node.text or "").strip():
+                            try:
+                                staff_number = max(1, int(float(str(staff_node.text).strip())))
+                            except (TypeError, ValueError):
+                                staff_number = 1
+                        else:
+                            hand = hand_for_pitch(self.settings, pitch)
+                            staff_number = 2 if hand == "left" else 1
+                        staff = "bass" if staff_number >= 2 else "treble"
+
+                        tie_start, tie_stop = self._musicxml_read_tie_flags(item)
+                        absolute_start = absolute_beat_cursor + start_in_measure
+                        tie_key = (part_index, staff_number, voice, pitch)
+                        payload = {
+                            "start_beat": absolute_start,
+                            "duration_beats": duration_beats,
+                            "staff": staff,
+                            "pitch": int(pitch),
+                            "accidental": accidental,
+                            "velocity": 84,
+                            "tie_key": tie_key
+                        }
+
+                        if tie_stop:
+                            pending = active_ties.get(tie_key)
+                            if pending is not None:
+                                pending["duration_beats"] += duration_beats
+                                if tie_start:
+                                    continue
+                                events_absolute.append(pending)
+                                del active_ties[tie_key]
+                                continue
+
+                        if tie_start:
+                            pending = active_ties.get(tie_key)
+                            if pending is None:
+                                active_ties[tie_key] = payload
+                            else:
+                                pending["duration_beats"] += duration_beats
+                            continue
+
+                        events_absolute.append(payload)
+
+                    if local_max_beat > measure_span:
+                        measure_span = local_max_beat
+
+                absolute_beat_cursor += max(0.0, measure_span)
+
+            for pending in active_ties.values():
+                events_absolute.append(pending)
+
+            if not events_absolute:
+                raise ValueError("El archivo MusicXML no contiene notas para convertir.")
+
+            events_units = []
+            for index, event in enumerate(
+                sorted(events_absolute, key=lambda item: (item["start_beat"], item["staff"], item["pitch"]))
+            ):
+                start_beat = max(0.0, float(event["start_beat"]))
+                duration_beats = max(quantization_step, float(event["duration_beats"]))
+                start_unit = int(round(start_beat * quantization_units_per_beat))
+                duration_unit = max(1, int(round(duration_beats * quantization_units_per_beat)))
+                end_unit = start_unit + duration_unit
+                global_end_unit = max(global_end_unit, end_unit)
+                occupied_units_by_staff[event["staff"]].append((start_unit, end_unit))
+                note_type = min(
+                    note_type_choices,
+                    key=lambda item: (abs(item[1] - duration_beats), item[1])
+                )[0]
+                events_units.append({
+                    "kind": "note",
+                    "id": f"{score['id']}-xml-{index + 1}",
+                    "start_unit": start_unit,
+                    "duration_unit": duration_unit,
+                    "note_type": note_type,
+                    "staff": event["staff"],
+                    "pitch": int(event["pitch"]),
+                    "accidental": event["accidental"],
+                    "velocity": int(event.get("velocity", 84))
+                })
+
+            for staff in ("treble", "bass"):
+                merged = self._merge_intervals_units(occupied_units_by_staff[staff])
+                cursor_unit = 0
+                for start_unit, end_unit in merged:
+                    if start_unit > cursor_unit:
+                        self._fill_staff_rest_events_units(
+                            staff,
+                            cursor_unit,
+                            start_unit,
+                            measure_units,
+                            rest_type_units_desc,
+                            events_units
+                        )
+                    cursor_unit = max(cursor_unit, end_unit)
+                if global_end_unit > cursor_unit:
+                    self._fill_staff_rest_events_units(
+                        staff,
+                        cursor_unit,
+                        global_end_unit,
+                        measure_units,
+                        rest_type_units_desc,
+                        events_units
+                    )
+
+            final_events = []
+            rest_counter = 0
+            for event in sorted(
+                events_units,
+                key=lambda item: (
+                    int(item["start_unit"]),
+                    0 if item["kind"] == "note" else 1,
+                    0 if item["staff"] == "treble" else 1,
+                    str(item.get("id", ""))
+                )
+            ):
+                start_beat = event["start_unit"] / quantization_units_per_beat
+                duration_beats = event["duration_unit"] / quantization_units_per_beat
+                page = int(start_beat // page_span)
+                start_in_page = start_beat - page * page_span
+                event_id = event.get("id")
+                if not event_id:
+                    rest_counter += 1
+                    event_id = f"{score['id']}-rest-{rest_counter}"
+                final_events.append({
+                    "id": event_id,
+                    "page": page,
+                    "start_beat": round(start_in_page, 4),
+                    "duration_beats": round(duration_beats, 4),
+                    "note_type": event["note_type"],
+                    "staff": event["staff"],
+                    "pitch": event["pitch"],
+                    "accidental": event.get("accidental"),
+                    "velocity": event["velocity"]
+                })
+
+            score["events"] = final_events
+            sanitized = sanitize_score(score, index=len(self.scores))
+            self.scores.append(sanitized)
+            self.active_score_id = sanitized["id"]
+            self._set_source_mode("score")
+            self._apply_source()
+            self.audio.request_reset()
+            return copy_score(sanitized)
 
     def create_score_from_midi(self, midi_reference, score_name=None):
         with self._lock:

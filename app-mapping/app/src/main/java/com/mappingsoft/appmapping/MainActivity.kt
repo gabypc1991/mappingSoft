@@ -101,6 +101,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
-        const val DEFAULT_PORT = 5000
+        const val DEFAULT_PORT = 8082
     }
 }

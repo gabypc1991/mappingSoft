@@ -35,7 +35,7 @@ class PianoTransport(tk.Frame):
         row.pack(fill="x")
         tk.Label(row, text="Velocidad", bg="#202020", fg="white").pack(side="left")
         ttk.Scale(
-            row, from_=0.25, to=2, variable=self.speed,
+            row, from_=0.25, to=2.5, variable=self.speed,
             command=lambda value: self.command("speed", float(value))
         ).pack(side="left", fill="x", expand=True, padx=6)
         self.speed_label = tk.Label(row, bg="#202020", fg="white", width=7)

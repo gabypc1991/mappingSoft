@@ -3,7 +3,7 @@
     <string name="app_name">App Mapping</string>
     <string name="screen_title">Dispositivos MappingSoft</string>
     <string name="screen_subtitle">Escanea la red local y abre el panel web del dispositivo.</string>
-    <string name="port_info">Puerto estándar: 5000</string>
+    <string name="port_info">Puerto estándar: 8082</string>
     <string name="scan_button">Escanear</string>
     <string name="status_idle">Listo para escanear.</string>
     <string name="status_scanning">Escaneando red local en puerto %1$d…</string>
